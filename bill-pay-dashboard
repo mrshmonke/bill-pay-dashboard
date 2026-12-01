@@ -1,0 +1,426 @@
+#!/usr/bin/env python3
+"""Bill Pay Dashboard for the Linux desktop.
+
+Serves the dashboard from this machine only (127.0.0.1) and opens it in its
+own app window. It finds the newest budget export and Rocket Money CSV in the
+folders listed in ~/.config/bill-pay-dashboard/config.json (Downloads by
+default), so a fresh export shows up without loading it by hand.
+
+Window, in order of preference:
+  1. A native GTK window (WebKitGTK), if python3-gi and WebKitGTK are installed
+  2. Chromium / Chrome / Brave / Edge in app mode (no tabs or address bar)
+  3. Your default browser
+"""
+import fnmatch
+import glob
+import http.server
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+import tarfile
+import tempfile
+import urllib.parse
+import urllib.request
+
+APP_ID = "io.github.billpay.Dashboard"
+PORT = int(os.environ.get("BPD_PORT", "8765"))  # fixed so saved settings stay put
+HERE = os.path.dirname(os.path.realpath(__file__))
+WEB = os.path.join(HERE, "web")
+XDG_CONFIG = os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config"))
+XDG_DATA = os.environ.get("XDG_DATA_HOME", os.path.expanduser("~/.local/share"))
+CONFIG_PATH = os.path.join(XDG_CONFIG, "bill-pay-dashboard", "config.json")
+DATA_DIR = os.path.join(XDG_DATA, "bill-pay-dashboard")
+
+DEFAULT_CONFIG = {
+    "watch_dirs": ["~/Downloads", "~/Documents/Budget"],
+    "budget_patterns": ["*budget*.xlsx", "*budget*.ods", "*budget*.xls"],
+    "rocket_patterns": ["*.csv"],
+    "auto_update": True,
+    "update_repo": "mrshmonke/bill-pay-dashboard",
+    "update_branch": "main",
+}
+
+
+def load_config():
+    cfg = dict(DEFAULT_CONFIG)
+    try:
+        with open(CONFIG_PATH) as f:
+            cfg.update(json.load(f))
+    except FileNotFoundError:
+        os.makedirs(os.path.dirname(CONFIG_PATH), exist_ok=True)
+        with open(CONFIG_PATH, "w") as f:
+            json.dump(DEFAULT_CONFIG, f, indent=2)
+    except Exception as e:  # bad JSON: keep defaults, say why
+        print(f"Couldn't read {CONFIG_PATH}: {e}. Using defaults.", file=sys.stderr)
+    return cfg
+
+
+def read_version(d=None):
+    try:
+        with open(os.path.join(d or HERE, "VERSION")) as f:
+            return f.read().strip()
+    except OSError:
+        return "0"
+
+
+def vtuple(v):
+    out = []
+    for part in str(v).strip().lstrip("v").split("."):
+        digits = "".join(ch for ch in part if ch.isdigit())
+        out.append(int(digits or 0))
+    return tuple(out)
+
+
+# ---------- self-update ----------
+
+def github_token(cfg):
+    for k in ("GITHUB_TOKEN", "GH_TOKEN"):
+        if os.environ.get(k):
+            return os.environ[k]
+    if cfg.get("github_token"):
+        return cfg["github_token"]
+    gh = shutil.which("gh")
+    if gh:
+        try:
+            r = subprocess.run([gh, "auth", "token"], capture_output=True, text=True, timeout=3)
+            if r.returncode == 0 and r.stdout.strip():
+                return r.stdout.strip()
+        except Exception:
+            pass
+    return None
+
+
+def gh_get(cfg, path, accept, timeout):
+    url = f"https://api.github.com/repos/{cfg['update_repo']}/{path}"
+    headers = {"Accept": accept, "User-Agent": "bill-pay-dashboard-updater"}
+    tok = github_token(cfg)
+    if tok:
+        headers["Authorization"] = f"Bearer {tok}"
+    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout) as r:
+        return r.read()
+
+
+def safe_extract(tar, dest):
+    root = os.path.realpath(dest)
+    for m in tar.getmembers():
+        target = os.path.realpath(os.path.join(dest, m.name))
+        if not (target == root or target.startswith(root + os.sep)) or m.issym() or m.islnk() or m.isdev():
+            raise RuntimeError(f"unsafe path in update: {m.name}")
+    tar.extractall(dest)
+
+
+def self_update(cfg):
+    """Returns the new version string if an update was installed, else None."""
+    if not cfg.get("auto_update", True) or os.environ.get("BPD_UPDATED"):
+        return None
+    app_dir = HERE
+    # Only update an installed copy, never the folder you ran install.sh from.
+    if not os.path.realpath(app_dir).startswith(os.path.realpath(DATA_DIR) + os.sep):
+        return None
+    branch = cfg.get("update_branch", "main")
+    current = read_version()
+    try:
+        remote = gh_get(cfg, f"contents/VERSION?ref={branch}", "application/vnd.github.raw", 4).decode().strip()
+    except Exception as e:
+        print(f"Update check skipped: {e}", file=sys.stderr)
+        return None
+    if vtuple(remote) <= vtuple(current):
+        return None
+    print(f"Updating {current} -> {remote}", file=sys.stderr)
+    tmp = tempfile.mkdtemp(prefix="update-", dir=DATA_DIR)
+    try:
+        data = gh_get(cfg, f"tarball/{branch}", "application/vnd.github+json", 30)
+        tpath = os.path.join(tmp, "app.tar.gz")
+        with open(tpath, "wb") as f:
+            f.write(data)
+        ex = os.path.join(tmp, "x")
+        os.makedirs(ex)
+        with tarfile.open(tpath) as t:
+            safe_extract(t, ex)
+        tops = [d for d in os.listdir(ex) if os.path.isdir(os.path.join(ex, d))]
+        if len(tops) != 1:
+            raise RuntimeError("unexpected update layout")
+        src = os.path.join(ex, tops[0])
+        for need in ("bill-pay-dashboard", "VERSION", os.path.join("web", "index.html")):
+            if not os.path.exists(os.path.join(src, need)):
+                raise RuntimeError(f"update is missing {need}")
+        staged = app_dir + ".new"
+        shutil.rmtree(staged, ignore_errors=True)
+        shutil.copytree(src, staged)
+        os.chmod(os.path.join(staged, "bill-pay-dashboard"), 0o755)
+        old = app_dir + ".old"
+        shutil.rmtree(old, ignore_errors=True)
+        os.rename(app_dir, old)
+        os.rename(staged, app_dir)
+        shutil.rmtree(old, ignore_errors=True)
+        # keep the launcher icon current too
+        icon_src = os.path.join(app_dir, "icon.svg")
+        icon_dst = os.path.join(XDG_DATA, "icons", "hicolor", "scalable", "apps", APP_ID + ".svg")
+        if os.path.exists(icon_src) and os.path.isdir(os.path.dirname(icon_dst)):
+            shutil.copyfile(icon_src, icon_dst)
+        return remote
+    except Exception as e:
+        print(f"Update failed, keeping {current}: {e}", file=sys.stderr)
+        if os.path.isdir(app_dir + ".old") and not os.path.isdir(app_dir):
+            os.rename(app_dir + ".old", app_dir)
+        return None
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def watch_dirs(cfg):
+    out = []
+    for d in cfg["watch_dirs"]:
+        p = os.path.expanduser(d)
+        if os.path.isdir(p):
+            out.append(p)
+    return out
+
+
+def newest(dirs, patterns, accept=None):
+    best = None
+    for d in dirs:
+        try:
+            names = os.listdir(d)
+        except OSError:
+            continue
+        for n in names:
+            if n.startswith((".", "~$")):
+                continue
+            if not any(fnmatch.fnmatch(n.lower(), p.lower()) for p in patterns):
+                continue
+            path = os.path.join(d, n)
+            try:
+                st = os.stat(path)
+            except OSError:
+                continue
+            if accept and not accept(path):
+                continue
+            if best is None or st.st_mtime > best[1]:
+                best = (path, st.st_mtime)
+    return best
+
+
+def looks_like_rocket(path):
+    """Rocket Money exports have Date, Name and Amount columns, plus Category."""
+    try:
+        with open(path, "r", encoding="utf-8-sig", errors="replace") as f:
+            head = f.readline().lower()
+    except OSError:
+        return False
+    return "date" in head and "amount" in head and ("category" in head or "institution" in head)
+
+
+class Handler(http.server.SimpleHTTPRequestHandler):
+    cfg = None
+    last_seen = time.time()
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, directory=WEB, **kw)
+
+    def log_message(self, *a):
+        pass
+
+    def end_headers(self):
+        self.send_header("Cache-Control", "no-store")
+        super().end_headers()
+
+    def current(self):
+        dirs = watch_dirs(self.cfg)
+        b = newest(dirs, self.cfg["budget_patterns"])
+        r = newest(dirs, self.cfg["rocket_patterns"], looks_like_rocket)
+        return dirs, b, r
+
+    def send_json(self, obj):
+        body = json.dumps(obj).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def send_path(self, path, ctype):
+        with open(path, "rb") as f:
+            data = f.read()
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        Handler.last_seen = time.time()
+        url = urllib.parse.urlparse(self.path).path
+        if url == "/api/latest":
+            dirs, b, r = self.current()
+            home = os.path.expanduser("~")
+            pretty = [d.replace(home, "~", 1) for d in dirs]
+            info = lambda t: {"name": os.path.basename(t[0]), "mtime": int(t[1])} if t else None
+            return self.send_json({"dirs": pretty, "budget": info(b), "rocket": info(r)})
+        if url in ("/file/budget", "/file/rocket"):
+            _, b, r = self.current()
+            t = b if url.endswith("budget") else r
+            if not t:
+                return self.send_error(404, "No file found")
+            ctype = "application/octet-stream" if url.endswith("budget") else "text/csv; charset=utf-8"
+            return self.send_path(t[0], ctype)
+        if url == "/api/version":
+            return self.send_json({"version": read_version(), "updated": os.environ.get("BPD_UPDATED") or None,
+                                   "auto_update": bool(self.cfg.get("auto_update", True))})
+        if url == "/api/ping":
+            return self.send_json({"ok": True})
+        return super().do_GET()
+
+
+def port_in_use(port):
+    with socket.socket() as s:
+        s.settimeout(0.3)
+        return s.connect_ex(("127.0.0.1", port)) == 0
+
+
+def serve(cfg):
+    Handler.cfg = cfg
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+def run_gtk(url):
+    """Native window via WebKitGTK. Returns False if the libraries aren't there."""
+    try:
+        import gi
+    except Exception:
+        return False
+    variants = [("4.0", "6.0"), ("3.0", "4.1"), ("3.0", "4.0")]
+    for gtk_v, wk_v in variants:
+        try:
+            gi.require_version("WebKit" if wk_v == "6.0" else "WebKit2", wk_v)
+            gi.require_version("Gtk", gtk_v)
+            break
+        except (ValueError, ImportError):
+            continue
+    else:
+        return False
+    try:
+        from gi.repository import Gtk, GLib
+        if wk_v == "6.0":
+            from gi.repository import WebKit
+        else:
+            from gi.repository import WebKit2 as WebKit
+    except Exception:
+        return False
+
+    os.makedirs(DATA_DIR, exist_ok=True)
+    data = os.path.join(DATA_DIR, "webkit")
+    cache = os.path.join(DATA_DIR, "webkit-cache")
+    GLib.set_prgname(APP_ID)
+    GLib.set_application_name("Bill Pay Dashboard")
+
+    def make_view():
+        if wk_v == "6.0":
+            session = WebKit.NetworkSession.new(data, cache)
+            view = WebKit.WebView(network_session=session)
+        else:
+            mgr = WebKit.WebsiteDataManager(base_data_directory=data, base_cache_directory=cache)
+            ctx = WebKit.WebContext.new_with_website_data_manager(mgr)
+            view = WebKit.WebView.new_with_context(ctx)
+        s = view.get_settings()
+        s.set_enable_developer_extras(False)
+        s.set_javascript_can_access_clipboard(True)
+        view.load_uri(url)
+        return view
+
+    if gtk_v == "4.0":
+        app = Gtk.Application(application_id=APP_ID)
+
+        def on_activate(a):
+            wins = a.get_windows()
+            if wins:
+                wins[0].present()
+                return
+            win = Gtk.ApplicationWindow(application=a, title="Bill Pay Dashboard")
+            win.set_default_size(1180, 860)
+            win.set_icon_name(APP_ID)
+            win.set_child(make_view())
+            win.present()
+
+        app.connect("activate", on_activate)
+        app.run([sys.argv[0]])
+    else:
+        Gtk.init([])
+        win = Gtk.Window(title="Bill Pay Dashboard")
+        win.set_default_size(1180, 860)
+        win.set_icon_name(APP_ID)
+        win.set_wmclass(APP_ID, "Bill Pay Dashboard")
+        win.add(make_view())
+        win.connect("destroy", Gtk.main_quit)
+        win.show_all()
+        Gtk.main()
+    return True
+
+
+def run_browser_app(url):
+    """App-mode window in a Chromium-family browser with its own profile."""
+    profile = os.path.join(DATA_DIR, "browser-profile")
+    os.makedirs(profile, exist_ok=True)
+    for exe in ("chromium", "chromium-browser", "google-chrome", "google-chrome-stable",
+                "brave-browser", "brave", "microsoft-edge", "vivaldi"):
+        path = shutil.which(exe)
+        if path:
+            cmd = [path, f"--app={url}", f"--user-data-dir={profile}", f"--class={APP_ID}",
+                   "--window-size=1180,860", "--no-first-run", "--no-default-browser-check"]
+            subprocess.run(cmd)  # blocks until the window closes (own profile)
+            return True
+    for flatpak_id in ("org.chromium.Chromium", "com.google.Chrome", "com.brave.Browser"):
+        if shutil.which("flatpak") and subprocess.run(["flatpak", "info", flatpak_id],
+                                                       capture_output=True).returncode == 0:
+            subprocess.run(["flatpak", "run", flatpak_id, f"--app={url}", f"--class={APP_ID}",
+                            "--window-size=1180,860"])
+            return True
+    return False
+
+
+def wait_idle():
+    """Fallback browser tab: keep serving until the page stops checking in."""
+    while time.time() - Handler.last_seen < 10 * 60:
+        time.sleep(15)
+
+
+def main():
+    if "--help" in sys.argv:
+        print(__doc__)
+        return
+    url = f"http://127.0.0.1:{PORT}/"
+    if port_in_use(PORT):
+        # Already running: just open another window onto it.
+        if not (run_gtk(url) or run_browser_app(url)):
+            subprocess.run(["xdg-open", url])
+        return
+    cfg = load_config()
+    if "--serve" not in sys.argv and "--no-update" not in sys.argv:
+        new = self_update(cfg)
+        if new:
+            os.environ["BPD_UPDATED"] = new
+            script = os.path.join(HERE, "bill-pay-dashboard")
+            os.execv(sys.executable, [sys.executable, script] + sys.argv[1:])
+    serve(cfg)
+    if "--serve" in sys.argv:
+        print(f"Serving {url} (Ctrl+C to stop)")
+        try:
+            while True:
+                time.sleep(3600)
+        except KeyboardInterrupt:
+            return
+    if run_gtk(url) or run_browser_app(url):
+        return
+    subprocess.Popen(["xdg-open", url])
+    wait_idle()
+
+
+if __name__ == "__main__":
+    main()
