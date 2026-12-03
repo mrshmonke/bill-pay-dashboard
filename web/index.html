@@ -228,6 +228,7 @@ if(!S.viewAcct)S.viewAcct=S.accounts[0].id;
 if(!S.monthAdj||typeof S.monthAdj!=="object")S.monthAdj={};
 if(!S.paid||typeof S.paid!=="object")S.paid={};
 if(!S.debtEdits||typeof S.debtEdits!=="object")S.debtEdits={};
+if(!S.parentsPay||typeof S.parentsPay!=="object")S.parentsPay={};
 {const old=iso(addDays(today,-75)).slice(0,7);Object.keys(S.paid).forEach(k=>{if(k.split("|").pop()<old)delete S.paid[k]})}
 {const cur=iso(today).slice(0,7);Object.keys(S.monthAdj).forEach(k=>{if(k.split("|").pop()<cur)delete S.monthAdj[k]})}
 let B=load(K.budget);       // parsed budget
@@ -362,9 +363,10 @@ function scheduled(){
     else if(x.acctName){const a=S.accounts.find(a=>a.name.toLowerCase()===x.acctName.toLowerCase());acct=a?a.id:""}
     else acct=(o.on===true||PAY_SECTIONS[x.section])?S.accounts[0].id:"";
     if(acct&&!acctOf(acct))acct=S.accounts[0].id;
+    const parents=!!S.parentsPay[x.name];if(parents)acct="";
     const day=o.day||x.day||1;
     const amount=o.amount!=null?o.amount:x.amount;
-    return Object.assign({},x,{amount,sheetAmount:x.amount,edited:o.amount!=null,acct,on:!!acct&&amount>0,effDay:day,assumed:!o.day&&!x.day,fromSheet:!!x.acctName&&o.acct===undefined});
+    return Object.assign({},x,{amount,sheetAmount:x.amount,edited:o.amount!=null,acct,on:!!acct&&amount>0,effDay:day,assumed:!o.day&&!x.day,fromSheet:!!x.acctName&&o.acct===undefined,parents});
   });
 }
 function paydays(start,end){
@@ -402,7 +404,7 @@ function debtList(){
   return (B.debts||[]).map(d=>{const e=S.debtEdits[d.name]||{};const edited=Object.keys(e).length>0;
     const balance=e.balance!=null?e.balance:d.balance,apr=e.apr!=null?e.apr:d.apr,monthly=e.monthly!=null?e.monthly:d.monthly;
     const months=edited&&d.months!=="PSLF"?payoffMonths(balance,apr,monthly):d.months;
-    return Object.assign({},d,{balance,apr,monthly,months,edited})});
+    return Object.assign({},d,{balance,apr,monthly,months,edited,parents:!!S.parentsPay[d.name]})});
 }
 /* ---------- views ---------- */
 const app=document.getElementById("app");
@@ -470,8 +472,8 @@ function vOverview(){
   <div class="tile"><div class="l">Left over</div><div class="v num" style="color:${(B.leftover||0)<0?"var(--bad)":"inherit"}">${B.leftover==null?"–":money(B.leftover)}</div></div></div>
   <div class="note">Left over comes from the Summary at the bottom of your Budget tab.</div></section>
   ${debts.length?`<section class="card"><h2>Debts</h2><div class="tbl-wrap"><table><thead><tr><th>Debt</th><th class="r">Balance</th><th class="r">Monthly</th><th class="r">Paid off in</th></tr></thead><tbody>
-  ${debts.map(d=>`<tr><td>${esc(d.name)}${d.apr?`<span class="tag">${+(d.apr*100).toFixed(2)}%</span>`:""}</td><td class="r num">${money(d.balance)}</td><td class="r num">${money(d.monthly)}</td><td class="r num">${typeof d.months==="number"?d.months+" mo":esc(d.months||"–")}</td></tr>`).join("")}
-  </tbody><tfoot><tr><td><b>Total</b></td><td class="r num"><b>${money(sum(debts.map(d=>d.balance)))}</b></td><td class="r num">${money(sum(debts.map(d=>d.monthly)))}</td><td></td></tr></tfoot></table></div></section>`:""}
+  ${debts.map(d=>`<tr><td>${esc(d.name)}${d.apr?`<span class="tag">${+(d.apr*100).toFixed(2)}%</span>`:""}${d.parents?'<span class="tag good">parents pay</span>':""}</td><td class="r num">${money(d.balance)}</td><td class="r num${d.parents?" muted":""}">${money(d.monthly)}</td><td class="r num">${typeof d.months==="number"?d.months+" mo":esc(d.months||"–")}</td></tr>`).join("")}
+  </tbody><tfoot><tr><td><b>Total</b></td><td class="r num"><b>${money(sum(debts.map(d=>d.balance)))}</b></td><td class="r num">${money(sum(debts.filter(d=>!d.parents).map(d=>d.monthly)))}</td><td></td></tr></tfoot></table></div>${debts.some(d=>d.parents)?`<div class="note">Monthly total is what you pay. Your parents cover ${money(sum(debts.filter(d=>d.parents).map(d=>d.monthly)))} a month.</div>`:""}</section>`:""}
   </div></div>`;
 }
 function vCalendar(){
@@ -587,7 +589,7 @@ function vSetup(){
   const groups=["bill","debt","living","savings"].map(sec=>{const l=sch.filter(x=>x.section===sec);if(!l.length)return "";
     return `<tr><th colspan="5" style="padding-top:14px">${secName[sec]}</th></tr>`+l.map(x=>`<tr><td>${esc(x.name)}</td>
     <td class="r"><input type="number" inputmode="decimal" min="0" step="0.01" class="num" data-amt="${esc(x.name)}" value="${x.amount||0}" aria-label="Monthly amount for ${esc(x.name)}" style="width:84px;text-align:right">${x.edited?`<div class="small muted">sheet ${money(x.sheetAmount)} · <button class="linkbtn" data-resetamt="${esc(x.name)}">reset</button></div>`:""}</td>
-    <td><select data-acctsel="${esc(x.name)}" aria-label="Account for ${esc(x.name)}"><option value="">Not tracked</option>${S.accounts.map(a=>`<option value="${esc(a.id)}"${x.acct===a.id?" selected":""}>${esc(a.name)}</option>`).join("")}</select>${x.fromSheet?'<div class="small muted">from sheet</div>':""}</td>
+    <td>${x.parents?'<span class="tag good" style="margin:0">Parents pay</span><div class="small muted">change under Debts</div>':""}<select${x.parents?" hidden":""} data-acctsel="${esc(x.name)}" aria-label="Account for ${esc(x.name)}"><option value="">Not tracked</option>${S.accounts.map(a=>`<option value="${esc(a.id)}"${x.acct===a.id?" selected":""}>${esc(a.name)}</option>`).join("")}</select>${x.fromSheet?'<div class="small muted">from sheet</div>':""}</td>
     <td><select data-day="${esc(x.name)}" aria-label="Due day for ${esc(x.name)}"><option value="">${x.day?"Sheet: "+ord(x.day):"Not set (1st)"}</option>${Array.from({length:31},(_,i)=>i+1).map(n=>`<option value="${n}"${(S.overrides[x.name]||{}).day===n?" selected":""}>${ord(n)}</option>`).join("")}</select></td>
     <td class="small muted">${esc(x.note)}</td></tr>`).join("")}).join("");
   const f=S.payFreq;
@@ -607,14 +609,15 @@ function vSetup(){
   </tbody></table></div>
   <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap"><input id="newAcct" class="search" style="margin:0;flex:1;min-width:140px" placeholder="New account, e.g. Arvest 1377"><button class="btn primary" data-addacct="1">Add account</button></div>
   <div class="note">The first account is the one the Overview opens on. Add a balance and the Overview tells you whether that account is covered.</div></section>
-  ${(B.debts||[]).length?`<section class="card"><h2>Debts</h2><div class="tbl-wrap"><table><thead><tr><th>Debt</th><th>Balance</th><th>APR %</th><th>Monthly</th><th class="r">Paid off in</th></tr></thead><tbody>
+  ${(B.debts||[]).length?`<section class="card"><h2>Debts</h2><div class="tbl-wrap"><table><thead><tr><th>Debt</th><th>Balance</th><th>APR %</th><th>Monthly</th><th>Parents pay</th><th class="r">Paid off in</th></tr></thead><tbody>
   ${debtList().map(d=>`<tr><td>${esc(d.name)}${d.edited?`<div class="small muted">edited · <button class="linkbtn" data-resetdebt="${esc(d.name)}">reset</button></div>`:""}</td>
   <td><input type="number" inputmode="decimal" min="0" step="0.01" class="num" data-debt="balance" data-name="${esc(d.name)}" value="${d.balance||0}" aria-label="Balance for ${esc(d.name)}" style="width:96px"></td>
   <td><input type="number" inputmode="decimal" min="0" step="0.01" class="num" data-debt="apr" data-name="${esc(d.name)}" value="${d.apr!=null?+(d.apr*100).toFixed(2):""}" aria-label="APR for ${esc(d.name)}" style="width:70px"></td>
   <td><input type="number" inputmode="decimal" min="0" step="0.01" class="num" data-debt="monthly" data-name="${esc(d.name)}" value="${d.monthly||0}" aria-label="Monthly payment for ${esc(d.name)}" style="width:80px"></td>
+  <td style="text-align:center"><input type="checkbox" data-parents="${esc(d.name)}"${d.parents?" checked":""} aria-label="Parents pay ${esc(d.name)}"></td>
   <td class="r num">${typeof d.months==="number"?d.months+" mo":esc(d.months||"–")}</td></tr>`).join("")}
-  </tbody><tfoot><tr><td><b>Total</b></td><td class="num"><b>${money(sum(debtList().map(d=>d.balance)))}</b></td><td></td><td class="num">${money(sum(debtList().map(d=>d.monthly)))}</td><td></td></tr></tfoot></table></div>
-  <div class="note">Changing a monthly payment here also changes that payment in your bills. Edits are saved on this device and stay until you reset them, even when you load a new budget file, so update the sheet too when a change is permanent.</div></section>`:""}
+  </tbody><tfoot><tr><td><b>Total</b></td><td class="num"><b>${money(sum(debtList().map(d=>d.balance)))}</b></td><td></td><td class="num">${money(sum(debtList().filter(d=>!d.parents).map(d=>d.monthly)))}</td><td></td><td></td></tr></tfoot></table></div>
+  <div class="note">Tick <b>Parents pay</b> for any debt your parents cover. It stays on your list but no longer counts toward what you need to keep in your accounts, and the monthly total shows only what you pay. Changing a monthly payment here also changes that payment in your bills. Edits are saved on this device and stay until you reset them, even when you load a new budget file, so update the sheet too when a change is permanent.</div></section>`:""}
   <section class="card"><h2>Your files</h2>
     <div class="kv"><span>Budget<br><span class="small muted">${B.fileName?esc(B.fileName)+" · loaded "+new Date(B.loadedAt).toLocaleString():"Example data"}</span></span>${B.fileName?'<button class="btn danger" data-forget="budget">Forget</button>':""}</div>
     <div class="kv"><span>Rocket Money<br><span class="small muted">${R.fileName?esc(R.fileName)+" · "+R.tx.length+" transactions":"Example data"}</span></span>${R.fileName?'<button class="btn danger" data-forget="rm">Forget</button>':""}</div>
@@ -692,6 +695,7 @@ app.addEventListener("change",e=>{
   else if(t.dataset.acctf){const a=acctOf(t.dataset.id);if(a){a[t.dataset.acctf]=t.dataset.acctf==="name"?(t.value.trim()||a.name):t.value;saveS();render()}}
   else if(t.dataset.amt!=null){const n=t.dataset.amt,v=num(t.value),it=B.items.find(x=>x.name===n);const o=S.overrides[n]=S.overrides[n]||{};
     if(v==null||(it&&Math.abs(v-it.amount)<0.005))delete o.amount;else o.amount=v;saveS();render()}
+  else if(t.dataset.parents!=null){const n=t.dataset.parents;if(t.checked)S.parentsPay[n]=true;else delete S.parentsPay[n];saveS();render()}
   else if(t.dataset.debt){const n=t.dataset.name,f=t.dataset.debt,orig=(B.debts||[]).find(d=>d.name===n)||{};let v=num(t.value);if(f==="apr"&&v!=null)v=v/100;
     const e=S.debtEdits[n]=S.debtEdits[n]||{};const ov=orig[f];
     if(v==null||(ov!=null&&Math.abs(v-ov)<0.00005))delete e[f];else e[f]=v;if(!Object.keys(e).length)delete S.debtEdits[n];
