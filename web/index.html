@@ -99,6 +99,15 @@ main .wrap{padding-block:16px 48px;display:flex;flex-direction:column;gap:16px}
 .editor .acts{display:flex;gap:8px;flex-wrap:wrap}
 .editor input{border:1px solid var(--line);background:var(--bg);border-radius:8px;padding:8px 10px;flex:1;min-width:0}
 .adjlist .kv button{margin-left:8px}
+.addbar{display:flex;gap:8px;flex-wrap:wrap}
+.addbar .btn{padding:8px 14px;font-size:14px}
+.card h2 .btn{text-transform:none;letter-spacing:0;color:var(--ink)}
+.editor.form{max-height:calc(100dvh - 24px - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px));overflow-y:auto}
+.editor.form .fields{grid-template-columns:repeat(2,minmax(0,1fr))}
+.editor.form .field.wide{grid-column:1/-1}
+.editor.form .field input,.editor.form .field select{font-size:16px}
+.editor .err{color:var(--bad);font-size:14px;font-weight:600}
+.editor .err:empty{display:none}
 .row .d{font-size:12px;color:var(--muted);font-weight:600;line-height:1.2}
 .row .d b{display:block;color:var(--ink);font-size:15px}
 .row .n{min-width:0;overflow-wrap:anywhere}
@@ -229,6 +238,7 @@ if(!S.monthAdj||typeof S.monthAdj!=="object")S.monthAdj={};
 if(!S.paid||typeof S.paid!=="object")S.paid={};
 if(!S.debtEdits||typeof S.debtEdits!=="object")S.debtEdits={};
 if(!S.parentsPay||typeof S.parentsPay!=="object")S.parentsPay={};
+if(!Array.isArray(S.custom))S.custom=[]; // expenses and debts added in the app: {id,kind,name,section,amount,day,once,start,note,balance,apr}
 {const old=iso(addDays(today,-75)).slice(0,7);Object.keys(S.paid).forEach(k=>{if(k.split("|").pop()<old)delete S.paid[k]})}
 {const cur=iso(today).slice(0,7);Object.keys(S.monthAdj).forEach(k=>{if(k.split("|").pop()<cur)delete S.monthAdj[k]})}
 let B=load(K.budget);       // parsed budget
@@ -354,8 +364,23 @@ function ensureSheetAccounts(){
   (B.items||[]).forEach(x=>{if(x.acctName&&!S.accounts.some(a=>a.name.toLowerCase()===x.acctName.toLowerCase())){S.accounts.push({id:"a"+Date.now().toString(36)+S.accounts.length,name:x.acctName,cushion:0,balance:""});added=true}});
   if(added)saveS();
 }
+/* Entries added in the app sit next to the sheet's rows, so loading a newer sheet never touches them.
+   If the sheet later gains a row with the same name, the sheet's row is used and the added one is not counted. */
+const sameName=(a,b)=>String(a).trim().toLowerCase()===String(b).trim().toLowerCase();
+const sheetItem=n=>isExampleB?undefined:B.items.find(x=>sameName(x.name,n));
+const sheetDebt=n=>isExampleB?undefined:(B.debts||[]).find(d=>sameName(d.name,n));
+const customBy=n=>S.custom.find(c=>c.name===n);
+const onlyCustom=()=>isExampleB&&S.custom.length>0; // real entries never mix with the example numbers
+function customItems(){
+  return S.custom.filter(c=>!sheetItem(c.name)).map(c=>({name:c.name,section:c.section,amount:c.amount||0,day:c.once?fromIso(c.once).getDate():c.day,note:c.note||"",once:c.once||null,start:c.start,custom:c.id}));
+}
+const allItems=()=>(onlyCustom()?[]:B.items).concat(customItems());
+function allDebts(){
+  return (onlyCustom()?[]:B.debts||[]).concat(S.custom.filter(c=>c.kind==="debt"&&!sheetDebt(c.name)).map(c=>({name:c.name,balance:c.balance||0,apr:c.apr,monthly:c.amount||0,due:null,months:payoffMonths(c.balance||0,c.apr,c.amount||0),custom:c.id})));
+}
+const inMonthOf=(x,ym)=>!x.once||x.once.slice(0,7)===ym;
 function scheduled(){
-  return B.items.filter(x=>x.section!=="income").map(x=>{
+  return allItems().filter(x=>x.section!=="income").map(x=>{
     const o=S.overrides[x.name]||{};
     let acct;
     if(o.acct!==undefined)acct=o.acct;
@@ -387,7 +412,7 @@ function paydays(start,end){
 function events(start,end,acct){
   const items=scheduled().filter(x=>x.on&&(!acct||acct==="all"||x.acct===acct));const out=[];
   for(let y=start.getFullYear(),m=start.getMonth()-1;new Date(y,m,1)<=end;m++){
-    items.forEach(x=>{const d=dayIn(y,m,x.effDay);if(d>=start&&d<=end){const ym=iso(d).slice(0,7),k=x.name+"|"+ym,adj=S.monthAdj[k];const pk=S.paid[k];out.push({date:d,item:x,amount:adj!=null?adj:x.amount,normal:x.amount,adj:adj!=null?adj:null,key:k,ym,paid:pk!=null?pk:d<=today,autoPaid:pk==null&&d<=today,unpaidLate:pk===false&&d<today})}})}
+    items.forEach(x=>{const d=dayIn(y,m,x.effDay);if(x.once?iso(d)!==x.once:x.start&&iso(d)<x.start)return;if(d>=start&&d<=end){const ym=iso(d).slice(0,7),k=x.name+"|"+ym,adj=S.monthAdj[k];const pk=S.paid[k];out.push({date:d,item:x,amount:adj!=null?adj:x.amount,normal:x.amount,adj:adj!=null?adj:null,key:k,ym,paid:pk!=null?pk:d<=today,autoPaid:pk==null&&d<=today,unpaidLate:pk===false&&d<today})}})}
   return out.sort((a,b)=>a.date-b.date||b.amount-a.amount);
 }
 const nextPayday=d=>paydays(addDays(d,1),addDays(d,70))[0]||addDays(d,30);
@@ -401,7 +426,7 @@ function payoffMonths(bal,apr,pay){
   return Math.ceil(-Math.log(1-r*bal/pay)/Math.log(1+r));
 }
 function debtList(){
-  return (B.debts||[]).map(d=>{const e=S.debtEdits[d.name]||{};const edited=Object.keys(e).length>0;
+  return allDebts().map(d=>{const e=S.debtEdits[d.name]||{};const edited=Object.keys(e).length>0;
     const balance=e.balance!=null?e.balance:d.balance,apr=e.apr!=null?e.apr:d.apr,monthly=e.monthly!=null?e.monthly:d.monthly;
     const months=edited&&d.months!=="PSLF"?payoffMonths(balance,apr,monthly):d.months;
     return Object.assign({},d,{balance,apr,monthly,months,edited,parents:!!S.parentsPay[d.name]})});
@@ -410,7 +435,8 @@ function debtList(){
 const app=document.getElementById("app");
 function banner(){
   const parts=[];
-  if(isExampleB)parts.push("<b>Example numbers.</b> Tap <i>Load budget</i> and pick the .xlsx you downloaded from Proton Sheets to see your own bills.");
+  if(onlyCustom())parts.push("<b>Showing only what you added.</b> Tap <i>Load budget</i> to include the bills from your Proton spreadsheet.");
+  else if(isExampleB)parts.push("<b>Example numbers.</b> Tap <i>Load budget</i> and pick the .xlsx you downloaded from Proton Sheets to see your own bills.");
   if(view==="spending"&&isExampleR)parts.push("<b>Example transactions.</b> Export a CSV from Rocket Money (Transactions page on the website) and tap <i>Load Rocket Money</i>.");
   return parts.length?`<div class="banner"><div>${parts.join(" ")}</div></div>`:"";
 }
@@ -420,9 +446,10 @@ function rowHTML(e,showCum,cum){
   const when=dd===0?" · due today":dd===1?" · tomorrow":dd>1?" · in "+dd+" days":dd===-1?" · yesterday":" · "+(-dd)+" days ago";
   const chk=skipped?'<span class="chk off" aria-hidden="true"></span>':`<button class="chk${e.paid?" on":""}" data-paid="${esc(e.key)}" data-autostate="${e.date<=today?1:0}" aria-pressed="${e.paid}" aria-label="${e.paid?"Mark "+esc(x.name)+" unpaid":"Mark "+esc(x.name)+" paid"}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>`;
   return `<div class="row edit chkrow${skipped?" skipped":""}${e.paid&&!skipped?" paid":""}" role="button" tabindex="0" data-edit="${esc(e.key)}" data-normal="${e.normal}" title="Skip or change for ${MO[e.date.getMonth()]}">${chk}<div class="d"><b>${e.date.getDate()}</b>${WD[e.date.getDay()]}</div>
-  <div class="n"><span class="nmtxt">${esc(x.name)}</span>${e.unpaidLate?'<span class="tag bad">not paid yet</span>':""}${e.paid&&!skipped?`<span class="tag good">${e.autoPaid?"paid (auto)":"paid"}</span>`:""}${skipped?'<span class="tag">skipped this month</span>':changed?`<span class="tag good">${money(e.normal)} normally</span>`:""}${S.accounts.length>1&&S.viewAcct==="all"?`<span class="tag">${esc(acctName(x.acct))}</span>`:""}${x.assumed?'<span class="tag warn" title="No due day in your sheet. Set one on the Setup tab.">day?</span>':""}<small>${{bill:"Bill",debt:"Debt payment",living:"Living",savings:"Savings"}[x.section]||""}${when}</small></div>
+  <div class="n"><span class="nmtxt">${esc(x.name)}</span>${e.unpaidLate?'<span class="tag bad">not paid yet</span>':""}${e.paid&&!skipped?`<span class="tag good">${e.autoPaid?"paid (auto)":"paid"}</span>`:""}${skipped?'<span class="tag">skipped this month</span>':changed?`<span class="tag good">${money(e.normal)} normally</span>`:""}${S.accounts.length>1&&S.viewAcct==="all"?`<span class="tag">${esc(acctName(x.acct))}</span>`:""}${x.assumed?'<span class="tag warn" title="No due day in your sheet. Set one on the Setup tab.">day?</span>':""}<small>${{bill:"Bill",debt:"Debt payment",living:"Living",savings:"Savings"}[x.section]||""}${x.once?" · one time":""}${when}</small></div>
   <div class="a num">${skipped?`<s class="muted">${money(e.normal)}</s>`:money(e.amount)}${showCum?`<small>${money(cum)} so far</small>`:""}</div></div>`;
 }
+const addBar=()=>'<div class="addbar"><button class="btn primary" data-add="expense">+ Add expense</button><button class="btn" data-add="debt">+ Add debt</button></div>';
 function vOverview(){
   const A=S.accounts.some(a=>a.id===S.viewAcct)||S.viewAcct==="all"?S.viewAcct:S.accounts[0].id;
   const multi=S.accounts.length>1, an=acctName(A);
@@ -436,7 +463,9 @@ function vOverview(){
   const ev=events(today,end,A);const pd=paydays(today,end);
   let cum=0;const merged=[...ev.filter(e=>!e.paid).map(e=>({t:e.date,e})),...pd.map(p=>({t:p,p}))].sort((a,b)=>a.t-b.t||(a.p?-1:1));
   const up=merged.map(m=>{if(m.p)return `<div class="row payday"><div class="d"><b>${m.p.getDate()}</b>${WD[m.p.getDay()]}</div><div class="n">Payday</div><div class="a"></div></div>`;if(!m.e.paid)cum+=m.e.amount;return rowHTML(m.e,true,cum)}).join("")||`<div class="empty">Nothing due in the next ${horizon} days.</div>`;
-  const sch=scheduled().filter(x=>x.on&&(A==="all"||x.acct===A));const monthlyOut=sum(sch.map(x=>x.amount));
+  const sch=scheduled().filter(x=>x.on&&(A==="all"||x.acct===A));const thisYm=iso(today).slice(0,7);const monthlyOut=sum(sch.filter(x=>inMonthOf(x,thisYm)).map(x=>x.amount));
+  const addedOut=sum(customItems().filter(x=>inMonthOf(x,thisYm)&&!S.parentsPay[x.name]).map(x=>x.amount));
+  const leftover=onlyCustom()||B.leftover==null?null:B.leftover-addedOut;
   const cd=checkDate||addDays(today,14);const cc=cover(cd,A);const dueTo=sum(events(today,cd,A).filter(e=>!e.paid).map(e=>e.amount));
   const mStart=new Date(today.getFullYear(),today.getMonth(),1),mEnd=new Date(today.getFullYear(),today.getMonth(),dim(today.getFullYear(),today.getMonth()));
   const mev=events(mStart,mEnd,A).filter(e=>e.amount>0);const mpaid=mev.filter(e=>e.paid);const left=sum(mev.filter(e=>!e.paid).map(e=>e.amount));
@@ -447,12 +476,12 @@ function vOverview(){
   <div class="note">Bills tick themselves on their due date. Untick one if it didn't go through and it goes back into what you need to keep.</div>
   <div class="note">Left to pay this month: <b class="num">${money(left)}</b> · Paid so far: <span class="num">${money(sum(mpaid.map(e=>e.amount)))}</span></div></section>`:"";
   const adjKeys=Object.keys(S.monthAdj).sort((a,b)=>a.split("|").pop()<b.split("|").pop()?-1:1);
-  const normalOf=n=>{const it=B.items.find(x=>x.name===n);return it?it.amount:0};
+  const normalOf=n=>{const it=allItems().find(x=>x.name===n);return it?it.amount:0};
   const adjCard=adjKeys.length?`<section class="card adjlist"><h2>Changed for one month</h2>${adjKeys.map(k=>{const n=k.slice(0,k.lastIndexOf("|")),ym=k.split("|").pop(),v=S.monthAdj[k];return `<div class="kv"><span><b>${esc(n)}</b><br><span class="small muted">${mLabel(ym)} · normally ${money(normalOf(n))}</span></span><span><span class="num">${v===0?"Skipped":money(v)}</span><button class="btn" data-unadj="${esc(k)}">Undo</button></span></div>`}).join("")}</section>`:"";
   const switcher=multi?`<div class="seg acctseg" role="group" aria-label="Account">${S.accounts.map(a=>`<button data-acct="${esc(a.id)}" class="${a.id===A?"on":""}">${esc(a.name)}</button>`).join("")}<button data-acct="all" class="${A==="all"?"on":""}">All</button></div>`:"";
   const allCard=multi?`<section class="card"><h2>Every account today</h2>${S.accounts.map(a=>{const cv=cover(today,a.id);const b=num(a.balance);return `<div class="kv"><span><b>${esc(a.name)}</b><br><span class="small muted">${cv.ev.length} payment${cv.ev.length===1?"":"s"} before ${fmtShort(cv.np)}${cv.cushion?" + "+money(cv.cushion)+" cushion":""}${b!=null?" · have "+money(b):""}</span></span><span class="num" style="font-size:18px;${b!=null&&b<cv.need?"color:var(--bad)":""}">${money(cv.need)}</span></div>`}).join("")}<div class="note">What each account needs to hold today to cover its bills until your next payday.</div></section>`:"";
   const debts=debtList().filter(d=>d.balance>0);
-  return banner()+switcher+`<div class="grid2"><div class="col">
+  return banner()+addBar()+switcher+`<div class="grid2"><div class="col">
   <section class="card hero"><h2>Keep in ${esc(an)} today</h2><div class="big num">${money(c.need)}</div>
   <p>Covers ${c.ev.length} payment${c.ev.length===1?"":"s"} (${money(c.total)}) due before your next payday on ${fmtDate(c.np)}${c.cushion?`, plus your ${money(c.cushion)} cushion`:""}.</p>${chip}</section>
   <section class="card"><h2>Coming up <span class="seg" role="group" aria-label="Range">${[7,14,30].map(n=>`<button data-h="${n}" class="${n===horizon?"on":""}">${n} days</button>`).join("")}</span></h2>
@@ -467,12 +496,12 @@ function vOverview(){
   ${adjCard}${allCard}<section class="card"><h2>Move into ${esc(an)} each payday</h2>${payRows||'<div class="empty">Set your pay schedule on the Setup tab.</div>'}
   <div class="note">What the bills between each payday and the next one add up to. Your cushion stays in the account.</div></section>
   <section class="card"><h2>This month</h2><div class="tiles">
-  <div class="tile"><div class="l">Income</div><div class="v num">${money(B.income||0)}</div></div>
+  <div class="tile"><div class="l">Income</div><div class="v num">${onlyCustom()?"–":money(B.income||0)}</div></div>
   <div class="tile"><div class="l">From ${esc(an)}</div><div class="v num">${money(monthlyOut)}</div></div>
-  <div class="tile"><div class="l">Left over</div><div class="v num" style="color:${(B.leftover||0)<0?"var(--bad)":"inherit"}">${B.leftover==null?"–":money(B.leftover)}</div></div></div>
-  <div class="note">Left over comes from the Summary at the bottom of your Budget tab.</div></section>
+  <div class="tile"><div class="l">Left over</div><div class="v num" style="color:${(leftover||0)<0?"var(--bad)":"inherit"}">${leftover==null?"–":money(leftover)}</div></div></div>
+  <div class="note">Left over comes from the Summary at the bottom of your Budget tab${addedOut&&leftover!=null?`, minus ${money(addedOut)} you added here`:""}.</div></section>
   ${debts.length?`<section class="card"><h2>Debts</h2><div class="tbl-wrap"><table><thead><tr><th>Debt</th><th class="r">Balance</th><th class="r">Monthly</th><th class="r">Paid off in</th></tr></thead><tbody>
-  ${debts.map(d=>`<tr><td>${esc(d.name)}${d.apr?`<span class="tag">${+(d.apr*100).toFixed(2)}%</span>`:""}${d.parents?'<span class="tag good">parents pay</span>':""}</td><td class="r num">${money(d.balance)}</td><td class="r num${d.parents?" muted":""}">${money(d.monthly)}</td><td class="r num">${typeof d.months==="number"?d.months+" mo":esc(d.months||"–")}</td></tr>`).join("")}
+  ${debts.map(d=>`<tr><td>${esc(d.name)}${d.apr?`<span class="tag">${+(d.apr*100).toFixed(2)}%</span>`:""}${d.parents?'<span class="tag good">parents pay</span>':""}${d.custom?` <button class="linkbtn" data-editcustom="${esc(d.custom)}" aria-label="Edit ${esc(d.name)}">edit</button>`:""}</td><td class="r num">${money(d.balance)}</td><td class="r num${d.parents?" muted":""}">${money(d.monthly)}</td><td class="r num">${typeof d.months==="number"?d.months+" mo":esc(d.months||"–")}</td></tr>`).join("")}
   </tbody><tfoot><tr><td><b>Total</b></td><td class="r num"><b>${money(sum(debts.map(d=>d.balance)))}</b></td><td class="r num">${money(sum(debts.filter(d=>!d.parents).map(d=>d.monthly)))}</td><td></td></tr></tfoot></table></div>${debts.some(d=>d.parents)?`<div class="note">Monthly total is what you pay. Your parents cover ${money(sum(debts.filter(d=>d.parents).map(d=>d.monthly)))} a month.</div>`:""}</section>`:""}
   </div></div>`;
 }
@@ -525,7 +554,7 @@ function subscriptions(){
     if(!steady&&!/bill|utilit|insur|phone|loan/i.test(list[0].category))return; // uneven amounts (gas, groceries) are not subscriptions
     const lastD=fromIso(list[list.length-1].date);const next=addDays(lastD,med);
     const perMonth=cadence==="Monthly"?last:cadence==="Weekly"?last*52/12:cadence==="Every 2 weeks"?last*26/12:cadence==="Quarterly"?last/3:last/12;
-    const inSheet=B.items.some(x=>{const a=x.name.toLowerCase(),b=list[0].name.toLowerCase();return a.split(/\s+/).some(w=>w.length>3&&b.includes(w))});
+    const inSheet=allItems().some(x=>{const a=x.name.toLowerCase(),b=list[0].name.toLowerCase();return a.split(/\s+/).some(w=>w.length>3&&b.includes(w))});
     out.push({name:list[list.length-1].name,cadence,last,prev,changed:Math.abs(last-prev)>=0.5,next,lastD,perMonth,count:list.length,steady,inSheet,category:list[0].category,stale:dayDiff(lastD,today)>med*1.6});
   });
   return out.filter(s=>!s.stale).sort((a,b)=>b.perMonth-a.perMonth);
@@ -542,7 +571,7 @@ function vSpending(){
   const isCurMonth=mk===iso(today).slice(0,7);
   const dayOfMonth=isCurMonth?today.getDate():null;
   // budget vs actual
-  const lines=B.items.filter(x=>x.section==="living"&&x.amount>0);
+  const lines=allItems().filter(x=>x.section==="living"&&x.amount>0&&inMonthOf(x,mk));
   const actual={};let unbudgeted=0;
   cats.forEach(c=>{const l=guessLine(c,lines);if(l){actual[l]=(actual[l]||0)+cur[c]}else unbudgeted+=cur[c]});
   const used=lines;
@@ -586,14 +615,22 @@ function vSpending(){
 function vSetup(){
   const sch=scheduled();
   const secName={bill:"Bills",debt:"Debt payments",living:"Living expenses",savings:"Savings"};
-  const groups=["bill","debt","living","savings"].map(sec=>{const l=sch.filter(x=>x.section===sec);if(!l.length)return "";
+  const groups=["bill","debt","living","savings"].map(sec=>{const l=sch.filter(x=>x.section===sec&&!x.once);if(!l.length)return "";
     return `<tr><th colspan="5" style="padding-top:14px">${secName[sec]}</th></tr>`+l.map(x=>`<tr><td>${esc(x.name)}</td>
     <td class="r"><input type="number" inputmode="decimal" min="0" step="0.01" class="num" data-amt="${esc(x.name)}" value="${x.amount||0}" aria-label="Monthly amount for ${esc(x.name)}" style="width:84px;text-align:right">${x.edited?`<div class="small muted">sheet ${money(x.sheetAmount)} · <button class="linkbtn" data-resetamt="${esc(x.name)}">reset</button></div>`:""}</td>
     <td>${x.parents?'<span class="tag good" style="margin:0">Parents pay</span><div class="small muted">change under Debts</div>':""}<select${x.parents?" hidden":""} data-acctsel="${esc(x.name)}" aria-label="Account for ${esc(x.name)}"><option value="">Not tracked</option>${S.accounts.map(a=>`<option value="${esc(a.id)}"${x.acct===a.id?" selected":""}>${esc(a.name)}</option>`).join("")}</select>${x.fromSheet?'<div class="small muted">from sheet</div>':""}</td>
-    <td><select data-day="${esc(x.name)}" aria-label="Due day for ${esc(x.name)}"><option value="">${x.day?"Sheet: "+ord(x.day):"Not set (1st)"}</option>${Array.from({length:31},(_,i)=>i+1).map(n=>`<option value="${n}"${(S.overrides[x.name]||{}).day===n?" selected":""}>${ord(n)}</option>`).join("")}</select></td>
+    <td><select data-day="${esc(x.name)}" aria-label="Due day for ${esc(x.name)}"><option value="">${x.day&&!x.custom?"Sheet: "+ord(x.day):"Not set (1st)"}</option>${Array.from({length:31},(_,i)=>i+1).map(n=>`<option value="${n}"${(x.custom?x.day:(S.overrides[x.name]||{}).day)===n?" selected":""}>${ord(n)}</option>`).join("")}</select></td>
     <td class="small muted">${esc(x.note)}</td></tr>`).join("")}).join("");
   const f=S.payFreq;
+  const added=S.custom.map(c=>{const debt=c.kind==="debt",inItems=!!sheetItem(c.name),inDebts=debt&&!!sheetDebt(c.name),dup=debt?inItems&&inDebts:inItems;
+    const when=c.once?fmtDate(fromIso(c.once))+", "+c.once.slice(0,4)+" · one time":c.day?"monthly on the "+ord(c.day):"monthly, no due day";
+    const what=debt?`${money(c.balance)} owed · ${money(c.amount)} ${when}`:`${secName[c.section]} · ${when}`;
+    const status=dup?"Now in your sheet, so this copy isn't counted. You can remove it.":inDebts?"The balance now comes from your sheet.":"";
+    return `<div class="kv"><span><b>${esc(c.name)}</b><br><span class="small muted">${what}${c.note?" · "+esc(c.note):""}</span>${status?`<br><span class="small" style="color:var(--warn)">${status}</span>`:""}</span><span style="white-space:nowrap">${debt?"":`<span class="num">${money(c.amount)}</span>`}<button class="btn" data-editcustom="${esc(c.id)}" aria-label="Edit ${esc(c.name)}">Edit</button><button class="btn danger" data-delcustom="${esc(c.id)}" aria-label="Remove ${esc(c.name)}">Remove</button></span></div>`}).join("");
   return banner()+`<div class="grid2"><div class="col">
+  <section class="card adjlist"><h2>Added in the app</h2>${added||'<div class="small muted" style="margin-bottom:10px">Expenses and debts you add here count alongside the ones in your spreadsheet.</div>'}
+  <div style="margin-top:10px">${addBar()}</div>
+  <div class="note">These are saved on this device only and stay when you load a new budget file. Once you put one in your sheet under the same name, the sheet's version is used so it never counts twice.</div></section>
   <section class="card"><h2>Pay schedule</h2><div class="fields">
     <label class="field">How often<select id="payFreq"><option value="monthly"${f==="monthly"?" selected":""}>Once a month</option><option value="lastfri"${f==="lastfri"?" selected":""}>Last Friday of the month</option><option value="semimonthly"${f==="semimonthly"?" selected":""}>Twice a month</option><option value="biweekly"${f==="biweekly"?" selected":""}>Every 2 weeks</option><option value="weekly"${f==="weekly"?" selected":""}>Every week</option></select></label>
     ${f==="monthly"||f==="semimonthly"?`<label class="field">${f==="monthly"?"Payday":"First payday"}<select id="payDay1">${Array.from({length:31},(_,i)=>`<option value="${i+1}"${+S.payDay1===i+1?" selected":""}>${ord(i+1)}</option>`).join("")}</select></label>`:""}
@@ -609,7 +646,7 @@ function vSetup(){
   </tbody></table></div>
   <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap"><input id="newAcct" class="search" style="margin:0;flex:1;min-width:140px" placeholder="New account, e.g. Arvest 1377"><button class="btn primary" data-addacct="1">Add account</button></div>
   <div class="note">The first account is the one the Overview opens on. Add a balance and the Overview tells you whether that account is covered.</div></section>
-  ${(B.debts||[]).length?`<section class="card"><h2>Debts</h2><div class="tbl-wrap"><table><thead><tr><th>Debt</th><th>Balance</th><th>APR %</th><th>Monthly</th><th>Parents pay</th><th class="r">Paid off in</th></tr></thead><tbody>
+  ${debtList().length?`<section class="card"><h2>Debts</h2><div class="tbl-wrap"><table><thead><tr><th>Debt</th><th>Balance</th><th>APR %</th><th>Monthly</th><th>Parents pay</th><th class="r">Paid off in</th></tr></thead><tbody>
   ${debtList().map(d=>`<tr><td>${esc(d.name)}${d.edited?`<div class="small muted">edited · <button class="linkbtn" data-resetdebt="${esc(d.name)}">reset</button></div>`:""}</td>
   <td><input type="number" inputmode="decimal" min="0" step="0.01" class="num" data-debt="balance" data-name="${esc(d.name)}" value="${d.balance||0}" aria-label="Balance for ${esc(d.name)}" style="width:96px"></td>
   <td><input type="number" inputmode="decimal" min="0" step="0.01" class="num" data-debt="apr" data-name="${esc(d.name)}" value="${d.apr!=null?+(d.apr*100).toFixed(2):""}" aria-label="APR for ${esc(d.name)}" style="width:70px"></td>
@@ -644,18 +681,95 @@ function render(){
 function route(){const h=(location.hash||"").slice(1);view=["overview","calendar","spending","setup"].includes(h)?h:"overview";render()}
 window.addEventListener("hashchange",()=>{route();window.scrollTo(0,0)});
 
+/* ---------- add / edit an expense or debt ---------- */
+function forgetName(n){delete S.overrides[n];delete S.parentsPay[n];delete S.debtEdits[n];[S.monthAdj,S.paid].forEach(o=>Object.keys(o).forEach(k=>{if(k.slice(0,k.lastIndexOf("|"))===n)delete o[k]}))}
+function renameEntry(a,b){
+  [S.overrides,S.parentsPay,S.debtEdits].forEach(o=>{if(o[a]!==undefined){o[b]=o[a];delete o[a]}});
+  [S.monthAdj,S.paid].forEach(o=>Object.keys(o).forEach(k=>{const i=k.lastIndexOf("|");if(k.slice(0,i)===a){o[b+k.slice(i)]=o[k];delete o[k]}}));
+  Object.keys(S.catMap).forEach(k=>{if(S.catMap[k]===a)S.catMap[k]=b});
+}
+function removeCustom(id){
+  const c=S.custom.find(x=>x.id===id);if(!c)return;
+  const keys=["custom","overrides","parentsPay","debtEdits","monthAdj","paid"],snap=JSON.stringify(keys.map(k=>S[k]));
+  S.custom=S.custom.filter(x=>x.id!==id);if(!sheetItem(c.name)&&!sheetDebt(c.name))forgetName(c.name);
+  saveS();render();
+  flash(c.name+" removed.",false,"Undo",()=>{JSON.parse(snap).forEach((v,i)=>{S[keys[i]]=v});saveS();render()});
+}
+function openForm(kind,id){
+  closeEditor();
+  const c=id?S.custom.find(x=>x.id===id):null;if(id&&!c)return;
+  if(c)kind=c.kind;
+  const debt=kind==="debt",o=c&&S.overrides[c.name]||{},first=S.accounts.some(a=>a.id===S.viewAcct)?S.viewAcct:S.accounts[0].id;
+  const defAcct=sec=>PAY_SECTIONS[sec]?first:"";
+  const cur=c&&scheduled().find(x=>x.name===c.name);
+  let acct=c?(o.acct!==undefined?o.acct:cur&&!cur.parents?cur.acct:S.accounts[0].id):first,touched=!!c;
+  const val=v=>v==null?"":esc(v);
+  const numField=(fid,label,v,ph)=>`<label class="field">${label}<input type="number" inputmode="decimal" min="0" step="0.01" id="${fid}" value="${val(v)}" placeholder="${ph}"></label>`;
+  editor=document.createElement("div");editor.className="editor form";editor.setAttribute("role","dialog");
+  const title=(c?"Edit ":"Add ")+(debt?"debt":"expense");editor.setAttribute("aria-label",title);
+  editor.innerHTML=`<h3>${title}</h3><div class="fields">
+  <label class="field wide">Name<input id="fName" autocomplete="off" maxlength="80" value="${c?esc(c.name):""}" placeholder="${debt?"e.g. Store card":"e.g. Internet"}"></label>
+  ${debt?numField("fBal","Balance owed",c&&c.balance,"0.00")+numField("fApr","APR %",c&&c.apr!=null?+(c.apr*100).toFixed(3):null,"0 if none")+numField("fAmt","Monthly payment",c&&c.amount,"0.00")
+    :numField("fAmt","Amount",c&&c.amount,"0.00")+`<label class="field">Type<select id="fSec">${[["bill","Bill"],["living","Living expense"],["savings","Savings"]].map(([v,l])=>`<option value="${v}"${c&&c.section===v?" selected":""}>${l}</option>`).join("")}</select></label>
+  <label class="field">How often<select id="fFreq"><option value="m">Every month</option><option value="o"${c&&c.once?" selected":""}>One time</option></select></label>`}
+  <label class="field" id="fDayWrap">Due day<select id="fDay"><option value="">Not sure yet</option>${Array.from({length:31},(_,i)=>`<option value="${i+1}"${c&&c.day===i+1?" selected":""}>${ord(i+1)}</option>`).join("")}</select></label>
+  ${debt?"":`<label class="field" id="fDateWrap">Date<input type="date" id="fDate" value="${c&&c.once?esc(c.once):iso(today)}"></label>`}
+  <label class="field" id="fAcctWrap">Paid from<select id="fAcct">${S.accounts.map(a=>`<option value="${esc(a.id)}">${esc(a.name)}</option>`).join("")}<option value="">Don't track</option></select></label>
+  <label class="field wide">Note (optional)<input id="fNote" autocomplete="off" maxlength="200" value="${c?esc(c.note||""):""}"></label></div>
+  ${debt?`<label class="small" style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="fPar" style="flex:none"${c&&S.parentsPay[c.name]?" checked":""}> My parents pay this one</label>`:""}
+  <div class="small muted" id="fHint">"Don't track" leaves it out of what you need to keep in your accounts.</div>
+  <div class="err" role="alert" id="fErr"></div>
+  <div class="acts"><button class="btn primary" data-f="save">${c?"Save":title}</button><button class="btn" data-f="close">Cancel</button>${c?'<button class="btn danger" data-f="del" style="margin-left:auto">Remove</button>':""}</div>`;
+  const $=q=>editor.querySelector("#"+q);
+  $("fAcct").value=acct;
+  const sync=()=>{
+    const once=!debt&&$("fFreq").value==="o",par=debt&&$("fPar").checked;
+    $("fDayWrap").hidden=once;if(!debt)$("fDateWrap").hidden=!once;
+    $("fAcctWrap").hidden=par;$("fHint").hidden=par||$("fAcct").value!=="";
+  };
+  editor.addEventListener("change",ev=>{if(ev.target.id==="fAcct")touched=true;if(ev.target.id==="fSec"&&!touched)$("fAcct").value=defAcct(ev.target.value);sync()});
+  const fail=(m,q)=>{$("fErr").textContent=m;$(q).focus()};
+  const submit=()=>{
+    let name=$("fName").value.trim().replace(/\s+/g," ");if(!name)return fail("Give it a name.","fName");
+    const same=c&&sameName(c.name,name);
+    if(S.custom.some(x=>x!==c&&sameName(x.name,name)))return fail("You already added \""+name+"\". Use a different name, or edit that one on the Setup tab.","fName");
+    if(!same&&(debt?sheetDebt(name):sheetItem(name)))return fail("\""+name+"\" is already in your spreadsheet. Use a different name, or change its amount on the Setup tab.","fName");
+    const raw=$("fAmt").value,amount=num(raw)||0;
+    if(amount<0||(!debt&&!(amount>0)))return fail("Enter an amount above zero.","fAmt");
+    let balance=null,apr=null;
+    if(debt){balance=num($("fBal").value);if(!(balance>0))return fail("Enter how much you owe.","fBal");const a=num($("fApr").value);if(a!=null&&a<0)return fail("APR can't be negative.","fApr");apr=a==null?null:a/100}
+    const once=!debt&&$("fFreq").value==="o"?$("fDate").value:null;
+    if(once!==null&&!fromIso(once))return fail("Pick the date it's due.","fDate");
+    const onSheet=sheetItem(name);if(onSheet)name=onSheet.name; // a debt whose payment is already a Budget row
+    if(c&&c.name!==name)renameEntry(c.name,name);
+    else if(!c&&!onSheet&&!sheetDebt(name))forgetName(name);
+    const day=once?null:+$("fDay").value||null;
+    const rec={id:c?c.id:"c"+Date.now().toString(36),kind,name,section:debt?"debt":$("fSec").value,amount,day,once,start:c?c.start:iso(today),note:$("fNote").value.trim()};
+    if(debt){rec.balance=balance;rec.apr=apr;if($("fPar").checked)S.parentsPay[name]=true;else delete S.parentsPay[name]}
+    const ov=S.overrides[name]=S.overrides[name]||{};ov.acct=$("fAcct").value;delete ov.on;
+    if(onSheet){if(raw===""||Math.abs(amount-onSheet.amount)<0.005)delete ov.amount;else ov.amount=amount;if(day)ov.day=day;if(raw==="")rec.amount=onSheet.amount}
+    if(c)S.custom=S.custom.map(x=>x===c?rec:x);else S.custom.push(rec);
+    const ok=saveS();closeEditor();render();
+    flash(ok?name+(c?" saved.":" added."):name+" was added, but this browser couldn't save it for next time.",!ok);
+  };
+  editor.addEventListener("click",ev=>{const b=ev.target.closest("[data-f]");if(!b)return;const a=b.dataset.f;if(a==="save")submit();else{closeEditor();if(a==="del")removeCustom(c.id)}});
+  editor.addEventListener("keydown",ev=>{if(ev.key==="Escape")closeEditor();else if(ev.key==="Enter"&&ev.target.tagName==="INPUT"){ev.preventDefault();submit()}});
+  document.body.appendChild(editor);sync();$("fName").focus();
+}
+
 let editor=null;
 function closeEditor(){if(editor){editor.remove();editor=null}}
 function openEditor(key,normal){
   closeEditor();
   const [name,ym]=[key.slice(0,key.lastIndexOf("|")),key.slice(key.lastIndexOf("|")+1)];
-  const cur=S.monthAdj[key];const mo=mLabel(ym);
+  const cur=S.monthAdj[key];const mo=mLabel(ym);const mine=!sheetItem(name)&&customBy(name),once=mine&&mine.once;
   editor=document.createElement("div");editor.className="editor";editor.setAttribute("role","dialog");editor.setAttribute("aria-label","Change "+name+" for "+mo);
-  editor.innerHTML=`<h3>${esc(name)}</h3><div class="small muted">${mo} only. Normally ${money(normal)}.${cur===0?" Skipped right now.":cur!=null?" Set to "+money(cur)+" right now.":""} Next month goes back to normal.</div>
+  editor.innerHTML=`<h3>${esc(name)}</h3><div class="small muted">${mo} only. Normally ${money(normal)}.${cur===0?" Skipped right now.":cur!=null?" Set to "+money(cur)+" right now.":""}${once?" This is a one-time expense.":" Next month goes back to normal."}</div>
   <div class="acts"><button class="btn${cur===0?" primary":""}" data-adj="skip">Skip ${mo.split(" ")[0]}</button>${cur!=null?'<button class="btn" data-adj="reset">Back to normal</button>':""}</div>
   <div class="acts"><input type="number" inputmode="decimal" min="0" step="0.01" id="adjAmt" placeholder="Smaller amount, e.g. ${Math.round(normal/2)}" value="${cur>0?cur:""}" aria-label="Amount for ${mo}"><button class="btn primary" data-adj="set">Use amount</button></div>
-  <div class="acts" style="justify-content:flex-end"><button class="btn" data-adj="close">Cancel</button></div>`;
+  <div class="acts" style="justify-content:flex-end">${mine?`<button class="btn" data-adj="edit" style="margin-right:auto">Edit or remove ${mine.kind==="debt"?"debt":"expense"}</button>`:""}<button class="btn" data-adj="close">Cancel</button></div>`;
   editor.addEventListener("click",ev=>{const b=ev.target.closest("[data-adj]");if(!b)return;const a=b.dataset.adj;
+    if(a==="edit"){openForm(mine.kind,mine.id);return}
     if(a==="skip")S.monthAdj[key]=0;
     else if(a==="reset")delete S.monthAdj[key];
     else if(a==="set"){const v=num(document.getElementById("adjAmt").value);if(v==null||v<0){flash("Type an amount first.",true);return}if(Math.abs(v-normal)<0.005)delete S.monthAdj[key];else S.monthAdj[key]=v}
@@ -674,6 +788,9 @@ app.addEventListener("click",e=>{
   const er=e.target.closest("[data-edit]");if(er){openEditor(er.dataset.edit,+er.dataset.normal);return}
   const ua=e.target.closest("[data-unadj]");if(ua){delete S.monthAdj[ua.dataset.unadj];saveS();render();return}
   const t=e.target.closest("button");if(!t)return;
+  if(t.dataset.add){openForm(t.dataset.add);return}
+  if(t.dataset.editcustom){openForm(null,t.dataset.editcustom);return}
+  if(t.dataset.delcustom){removeCustom(t.dataset.delcustom);return}
   if(t.dataset.resetamt){const o=S.overrides[t.dataset.resetamt];if(o)delete o.amount;saveS();render();return}
   if(t.dataset.resetdebt){const n=t.dataset.resetdebt;delete S.debtEdits[n];const o=S.overrides[n];if(o)delete o.amount;saveS();render();return}
   if(t.dataset.h){S.horizon=+t.dataset.h;saveS();render()}
@@ -693,22 +810,23 @@ app.addEventListener("change",e=>{
   else if(t.id==="payAnchor"){S.payAnchor=t.value;S.paySet=true;saveS();render()}
   else if(t.id==="weekendShift"){S.weekendShift=t.checked;saveS();render()}
   else if(t.dataset.acctf){const a=acctOf(t.dataset.id);if(a){a[t.dataset.acctf]=t.dataset.acctf==="name"?(t.value.trim()||a.name):t.value;saveS();render()}}
-  else if(t.dataset.amt!=null){const n=t.dataset.amt,v=num(t.value),it=B.items.find(x=>x.name===n);const o=S.overrides[n]=S.overrides[n]||{};
+  else if(t.dataset.amt!=null){const n=t.dataset.amt,v=num(t.value),mine=!sheetItem(n)&&customBy(n);if(mine){if(v!=null&&v>=0)mine.amount=v;saveS();render();return}const it=B.items.find(x=>x.name===n);const o=S.overrides[n]=S.overrides[n]||{};
     if(v==null||(it&&Math.abs(v-it.amount)<0.005))delete o.amount;else o.amount=v;saveS();render()}
   else if(t.dataset.parents!=null){const n=t.dataset.parents;if(t.checked)S.parentsPay[n]=true;else delete S.parentsPay[n];saveS();render()}
   else if(t.dataset.debt){const n=t.dataset.name,f=t.dataset.debt,orig=(B.debts||[]).find(d=>d.name===n)||{};let v=num(t.value);if(f==="apr"&&v!=null)v=v/100;
+    const mine=!sheetDebt(n)&&customBy(n);if(mine){const k=f==="monthly"?"amount":f;if(f==="apr"||(v!=null&&v>=0))mine[k]=v;const it=sheetItem(n);if(it&&f==="monthly"&&v!=null){const o=S.overrides[n]=S.overrides[n]||{};if(Math.abs(v-it.amount)<0.005)delete o.amount;else o.amount=v}saveS();render();return}
     const e=S.debtEdits[n]=S.debtEdits[n]||{};const ov=orig[f];
     if(v==null||(ov!=null&&Math.abs(v-ov)<0.00005))delete e[f];else e[f]=v;if(!Object.keys(e).length)delete S.debtEdits[n];
     if(f==="monthly"&&B.items.some(x=>x.name===n)){const o=S.overrides[n]=S.overrides[n]||{};const it=B.items.find(x=>x.name===n);if(v==null||Math.abs(v-it.amount)<0.005)delete o.amount;else o.amount=v}
     saveS();render()}
   else if(t.dataset.acctsel!=null){const o=S.overrides[t.dataset.acctsel]=S.overrides[t.dataset.acctsel]||{};o.acct=t.value;delete o.on;saveS();render()}
-  else if(t.dataset.day!=null&&t.tagName==="SELECT"){const o=S.overrides[t.dataset.day]=S.overrides[t.dataset.day]||{};o.day=t.value?+t.value:undefined;saveS();render()}
+  else if(t.dataset.day!=null&&t.tagName==="SELECT"){const mine=!sheetItem(t.dataset.day)&&customBy(t.dataset.day);if(mine){mine.day=t.value?+t.value:null;saveS();render();return}const o=S.overrides[t.dataset.day]=S.overrides[t.dataset.day]||{};o.day=t.value?+t.value:undefined;saveS();render()}
   else if(t.dataset.catmap!=null){S.catMap[t.dataset.catmap]=t.value;saveS();render()}
 });
 let txTimer;
 app.addEventListener("input",e=>{if(e.target.id==="txq"){txQuery=e.target.value;clearTimeout(txTimer);txTimer=setTimeout(()=>{render();const el=document.getElementById("txq");if(el){el.focus();el.setSelectionRange(el.value.length,el.value.length)}},250)}});
 
-function flash(msg,bad){const d=document.createElement("div");d.className="banner";d.style.cssText="position:fixed;left:50%;transform:translateX(-50%);bottom:calc(16px + env(safe-area-inset-bottom,0px));z-index:20;max-width:min(520px,calc(100% - 32px));box-shadow:0 6px 24px rgba(0,0,0,.18)"+(bad?";color:var(--bad)":"");d.textContent=msg;document.body.appendChild(d);setTimeout(()=>d.remove(),bad?7000:3500)}
+function flash(msg,bad,action,fn){const d=document.createElement("div");d.className="banner";d.style.cssText="position:fixed;left:50%;transform:translateX(-50%);bottom:calc(16px + env(safe-area-inset-bottom,0px));z-index:20;max-width:min(520px,calc(100% - 32px));box-shadow:0 6px 24px rgba(0,0,0,.18)"+(bad?";color:var(--bad)":"");d.textContent=msg;if(action){const b=document.createElement("button");b.className="linkbtn";b.style.cssText="font-size:14px;font-weight:700";b.textContent=action;b.addEventListener("click",()=>{d.remove();fn()});d.appendChild(b)}document.body.appendChild(d);setTimeout(()=>d.remove(),bad||action?7000:3500)}
 document.getElementById("budgetFile").addEventListener("change",async e=>{
   const f=e.target.files[0];if(!f)return;
   try{if(!window.XLSX)throw new Error("The spreadsheet reader didn't load. Check your connection and try again.");

@@ -11,6 +11,9 @@
 
 The dashboard picks up the newest of each by itself, checking every 30 seconds and whenever you switch back to the window. You can still use the Load buttons to pick a file by hand.
 
+## Adding expenses and debts
+Use **+ Add expense** or **+ Add debt** at the top of the Overview. Expenses can repeat monthly or happen once. Edit or remove them on the Setup tab. They're saved on this computer and stay when a new budget file loads. If your sheet later has a row with the same name, the sheet's row is used so nothing counts twice.
+
 ## Changing the folders it checks
 Edit `~/.config/bill-pay-dashboard/config.json`. It checks `~/Downloads` and `~/Documents/Budget` by default.
 
