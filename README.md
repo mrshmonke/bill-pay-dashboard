@@ -26,6 +26,8 @@ Everything runs on this computer. The dashboard is only reachable from this mach
 ## Window type
 If WebKitGTK is installed, it opens in its own native GNOME window. If not, it uses Chromium, Chrome, Brave or Edge in app mode, which also gives a window with no tabs or address bar. `install.sh` tells you which one you'll get. The same steps work on KDE.
 
+If the native window crashes, it reloads itself, then restarts without graphics acceleration, then opens in a browser window. If it opens blank, run `~/.local/bin/bill-pay-dashboard --safe`. The browser window keeps its own saved data, so entries added in the native window don't show there.
+
 ## Remove
 Run `bash uninstall.sh`
 

@@ -10,6 +10,10 @@ Window, in order of preference:
   1. A native GTK window (WebKitGTK), if python3-gi and WebKitGTK are installed
   2. Chromium / Chrome / Brave / Edge in app mode (no tabs or address bar)
   3. Your default browser
+
+If the native window's page process crashes, it reloads once, then restarts
+without graphics acceleration, then falls back to the browser. Pass --safe to
+start without graphics acceleration yourself (for example, if it opens blank).
 """
 import fnmatch
 import glob
@@ -17,6 +21,7 @@ import http.server
 import json
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -319,8 +324,39 @@ def serve(cfg):
     return srv
 
 
+# ---------- native window ----------
+
+# Holds the app version that needed the no-acceleration window, so later launches
+# start that way. A new version tries normal graphics again.
+SAFE_MARK = os.path.join(DATA_DIR, "safe-window")
+CRASH_WINDOW = 120  # seconds: a second crash this soon means reloading won't help
+
+
+def safe_mode():
+    if "--safe" in sys.argv:
+        return True
+    try:
+        with open(SAFE_MARK) as f:
+            return f.read().strip() == read_version()
+    except OSError:
+        return False
+
+
+def restart_safe():
+    """Start over without graphics acceleration. WebKit only reads that setting once."""
+    os.makedirs(DATA_DIR, exist_ok=True)
+    with open(SAFE_MARK, "w") as f:
+        f.write(read_version())
+    args = [a for a in sys.argv[1:] if a not in ("--safe", "--no-update")]
+    script = os.path.join(HERE, "bill-pay-dashboard")
+    os.execv(sys.executable, [sys.executable, script, "--safe", "--no-update"] + args)
+
+
 def run_gtk(url):
-    """Native window via WebKitGTK. Returns False if the libraries aren't there."""
+    """Native window via WebKitGTK. Returns False if it isn't installed or keeps crashing."""
+    safe = safe_mode()
+    if safe:
+        os.environ["WEBKIT_DISABLE_DMABUF_RENDERER"] = "1"
     try:
         import gi
     except Exception:
@@ -350,6 +386,38 @@ def run_gtk(url):
     GLib.set_prgname(APP_ID)
     GLib.set_application_name("Bill Pay Dashboard")
 
+    state = {"view": None, "crashed_at": None, "failed": False}
+
+    def on_crash(view, reason):
+        if reason == WebKit.WebProcessTerminationReason.TERMINATED_BY_API:
+            return  # our own close(), below
+        now = time.monotonic()
+        last, state["crashed_at"] = state["crashed_at"], now
+        if last is None or now - last > CRASH_WINDOW:
+            print("The page crashed. Reloading it.", file=sys.stderr)
+            view.load_uri(url)
+        else:
+            state["failed"] = True
+            quit_app()
+
+    def close():
+        # Some WebKitGTK versions crash while the page process cleans up on exit
+        # (WebKit bugs 305909 and 315577), which pops up a system error report.
+        # Stopping it outright skips that. Saved data lives in another process.
+        view, state["view"] = state["view"], None
+        if view is not None:
+            view.terminate_web_process()
+
+    def on_sigterm():
+        close()
+        quit_app()
+        return GLib.SOURCE_REMOVE
+
+    try:
+        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, on_sigterm)
+    except (AttributeError, TypeError):
+        pass  # only means a plain stop when killed
+
     def make_view():
         if wk_v == "6.0":
             session = WebKit.NetworkSession.new(data, cache)
@@ -361,11 +429,20 @@ def run_gtk(url):
         s = view.get_settings()
         s.set_enable_developer_extras(False)
         s.set_javascript_can_access_clipboard(True)
+        if safe:
+            s.set_hardware_acceleration_policy(WebKit.HardwareAccelerationPolicy.NEVER)
+        view.connect("web-process-terminated", on_crash)
         view.load_uri(url)
+        state["view"] = view
         return view
 
     if gtk_v == "4.0":
         app = Gtk.Application(application_id=APP_ID)
+        quit_app = app.quit
+
+        def on_close(_win):
+            close()
+            return False
 
         def on_activate(a):
             wins = a.get_windows()
@@ -376,20 +453,28 @@ def run_gtk(url):
             win.set_default_size(1180, 860)
             win.set_icon_name(APP_ID)
             win.set_child(make_view())
+            win.connect("close-request", on_close)
             win.present()
 
         app.connect("activate", on_activate)
         app.run([sys.argv[0]])
     else:
+        quit_app = Gtk.main_quit
         Gtk.init([])
         win = Gtk.Window(title="Bill Pay Dashboard")
         win.set_default_size(1180, 860)
         win.set_icon_name(APP_ID)
         win.set_wmclass(APP_ID, "Bill Pay Dashboard")
         win.add(make_view())
-        win.connect("destroy", Gtk.main_quit)
+        win.connect("delete-event", lambda *_: close())
+        win.connect("destroy", lambda *_: Gtk.main_quit())
         win.show_all()
         Gtk.main()
+    if state["failed"]:
+        if not safe:
+            restart_safe()  # doesn't return
+        print("The native window keeps crashing. Using a browser window.", file=sys.stderr)
+        return False
     return True
 
 
