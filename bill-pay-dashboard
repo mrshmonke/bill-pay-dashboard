@@ -78,6 +78,30 @@ def vtuple(v):
 
 # ---------- self-update ----------
 
+UPDATE_LOG = os.path.join(DATA_DIR, "update-error.txt")
+
+
+def note_update_error(msg):
+    """Remember why the last update attempt failed, so the Setup tab can show it."""
+    try:
+        if msg:
+            os.makedirs(DATA_DIR, exist_ok=True)
+            with open(UPDATE_LOG, "w") as f:
+                f.write(msg)
+        elif os.path.exists(UPDATE_LOG):
+            os.remove(UPDATE_LOG)
+    except OSError:
+        pass
+
+
+def last_update_error():
+    try:
+        with open(UPDATE_LOG) as f:
+            return f.read().strip() or None
+    except OSError:
+        return None
+
+
 def github_token(cfg):
     for k in ("GITHUB_TOKEN", "GH_TOKEN"):
         if os.environ.get(k):
@@ -128,8 +152,10 @@ def self_update(cfg):
         remote = gh_get(cfg, f"contents/VERSION?ref={branch}", "application/vnd.github.raw", 4).decode().strip()
     except Exception as e:
         print(f"Update check skipped: {e}", file=sys.stderr)
+        note_update_error(f"Couldn't check for updates: {e}")
         return None
     if vtuple(remote) <= vtuple(current):
+        note_update_error(None)
         return None
     print(f"Updating {current} -> {remote}", file=sys.stderr)
     tmp = tempfile.mkdtemp(prefix="update-", dir=DATA_DIR)
@@ -163,9 +189,11 @@ def self_update(cfg):
         icon_dst = os.path.join(XDG_DATA, "icons", "hicolor", "scalable", "apps", APP_ID + ".svg")
         if os.path.exists(icon_src) and os.path.isdir(os.path.dirname(icon_dst)):
             shutil.copyfile(icon_src, icon_dst)
+        note_update_error(None)
         return remote
     except Exception as e:
         print(f"Update failed, keeping {current}: {e}", file=sys.stderr)
+        note_update_error(f"Couldn't install {remote}: {e}")
         if os.path.isdir(app_dir + ".old") and not os.path.isdir(app_dir):
             os.rename(app_dir + ".old", app_dir)
         return None
@@ -271,6 +299,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self.send_path(t[0], ctype)
         if url == "/api/version":
             return self.send_json({"version": read_version(), "updated": os.environ.get("BPD_UPDATED") or None,
+                                   "update_error": last_update_error(),
                                    "auto_update": bool(self.cfg.get("auto_update", True))})
         if url == "/api/ping":
             return self.send_json({"ok": True})
@@ -396,12 +425,15 @@ def main():
         print(__doc__)
         return
     url = f"http://127.0.0.1:{PORT}/"
+    cfg = load_config()
     if port_in_use(PORT):
-        # Already running: just open another window onto it.
+        # Already running. Still update: the running copy reads the page from disk,
+        # so the window opened below gets the new version.
+        if "--serve" not in sys.argv and "--no-update" not in sys.argv:
+            self_update(cfg)
         if not (run_gtk(url) or run_browser_app(url)):
             subprocess.run(["xdg-open", url])
         return
-    cfg = load_config()
     if "--serve" not in sys.argv and "--no-update" not in sys.argv:
         new = self_update(cfg)
         if new:
