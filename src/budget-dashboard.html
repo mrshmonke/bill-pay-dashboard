@@ -1,5 +1,5 @@
 <title>Bill Pay Dashboard</title>
-<meta name="claude:search" content="A personal bill pay and budget dashboard. Load a budget spreadsheet and a Rocket Money CSV, add expenses and debts by hand, check off paid bills, see how much to keep in each account before the next payday, and see what is left over from each paycheck after expenses and debts. Tabs for overview, calendar, spending and setup, with green accents and light and dark themes.">
+<meta name="claude:search" content="A personal bill pay and budget dashboard. Load a budget spreadsheet and a Rocket Money CSV, add expenses and debts by hand, check off paid bills, see how much to keep in each account before the next payday, and see what is left over from each paycheck after expenses and debts. Tabs for overview, calendar, spending and setup, with a separate color for bills, living expenses, debts and savings, and light and dark themes.">
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700;800&family=DM+Mono:wght@400;500&display=swap">
@@ -7,21 +7,27 @@
 <style>
 /* Layout: a sticky top bar with file loaders and tabs; each tab is a single column on phones, two columns on desktop. */
 :root{
-  --bg:#f2f5f3; --surface:#ffffff; --sunk:#e8eeea; --ink:#13201b; --muted:#5b6a63; --line:#d8e0dc;
+  --bg:#f2f5f3; --surface:#ffffff; --sunk:#e8eeea; --head:#eceef1; --ink:#13201b; --muted:#5b6a63; --line:#d8e0dc;
   --accent:#1d6b58; --accent-ink:#ffffff; --accent-soft:#dfeee8;
-  --good:#2a7a4b; --warn:#a85f12; --bad:#b0281f; --pay:#2c5ca6; --pay-soft:#e2eaf7;
+  --good:#2a7a4b; --warn:#a85f12; --bad:#b0281f; --pay:#1d6b58; --pay-soft:#dfeee8;
+  /* One color per kind of money, used the same way on every tab. Green is money you have or keep. */
+  --c-bill:#257de0; --c-bill-soft:#deecfa; --c-living:#e8890c; --c-living-soft:#fceddb; --c-debt:#d6458a; --c-debt-soft:#f9e3ed; --c-savings:#6a4ce2; --c-savings-soft:#e9e4fb; --c-left:#1d8a5f; --c-left-soft:#ddede7;
   --font-ui:"Figtree",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
   --font-num:"DM Mono",ui-monospace,"SFMono-Regular",Menlo,Consolas,monospace;
   --r:12px;
 }
 @media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
-  --bg:#0e1412; --surface:#161f1c; --sunk:#1c2723; --ink:#e5eee9; --muted:#93a39b; --line:#27332f;
+  --bg:#0e1412; --surface:#161f1c; --sunk:#1c2723; --head:#23292d; --ink:#e5eee9; --muted:#93a39b; --line:#27332f;
   --accent:#5fc3a5; --accent-ink:#06231b; --accent-soft:#1b302a;
-  --good:#6cc890; --warn:#e4a25c; --bad:#f2867c; --pay:#8fb5f2; --pay-soft:#1d2a3d; color-scheme:dark}}
+  --good:#6cc890; --warn:#e4a25c; --bad:#f2867c; --pay:#5fc3a5; --pay-soft:#1b302a;
+  --c-bill:#338ced; --c-bill-soft:#1d394e; --c-living:#d28e05; --c-living-soft:#433a16; --c-debt:#e24d8b; --c-debt-soft:#472a37; --c-savings:#9887ef; --c-savings-soft:#35384f; --c-left:#2fa57f; --c-left-soft:#1c3f34;
+  color-scheme:dark}}
 :root[data-theme="dark"]{
-  --bg:#0e1412; --surface:#161f1c; --sunk:#1c2723; --ink:#e5eee9; --muted:#93a39b; --line:#27332f;
+  --bg:#0e1412; --surface:#161f1c; --sunk:#1c2723; --head:#23292d; --ink:#e5eee9; --muted:#93a39b; --line:#27332f;
   --accent:#5fc3a5; --accent-ink:#06231b; --accent-soft:#1b302a;
-  --good:#6cc890; --warn:#e4a25c; --bad:#f2867c; --pay:#8fb5f2; --pay-soft:#1d2a3d; color-scheme:dark}
+  --good:#6cc890; --warn:#e4a25c; --bad:#f2867c; --pay:#5fc3a5; --pay-soft:#1b302a;
+  --c-bill:#338ced; --c-bill-soft:#1d394e; --c-living:#d28e05; --c-living-soft:#433a16; --c-debt:#e24d8b; --c-debt-soft:#472a37; --c-savings:#9887ef; --c-savings-soft:#35384f; --c-left:#2fa57f; --c-left-soft:#1c3f34;
+  color-scheme:dark}
 *{box-sizing:border-box}
 body{background:var(--bg);color:var(--ink);font-family:var(--font-ui);font-size:15px;line-height:1.45}
 body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top,0px);z-index:10;background:var(--surface)}
@@ -53,12 +59,14 @@ main .wrap{padding-block:16px 48px;display:flex;flex-direction:column;gap:16px}
 @media (min-width:860px){.grid2{grid-template-columns:minmax(0,1.1fr) minmax(0,.9fr)}}
 .col{display:flex;flex-direction:column;gap:16px;min-width:0}
 .card{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:16px;min-width:0}
-.card h2{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:0 0 10px;font-weight:700;display:flex;justify-content:space-between;align-items:center;gap:8px}
+.k-bill{--k:var(--c-bill);--ks:var(--c-bill-soft)}.k-living{--k:var(--c-living);--ks:var(--c-living-soft)}.k-debt{--k:var(--c-debt);--ks:var(--c-debt-soft)}.k-savings{--k:var(--c-savings);--ks:var(--c-savings-soft)}.k-left{--k:var(--c-left);--ks:var(--c-left-soft)}
+.sw{display:inline-block;flex:none;width:10px;height:10px;border-radius:3px;background:var(--k);margin-right:7px}
+.card h2{font-size:15px;color:var(--ink);background:var(--ks,var(--head));border-bottom:2px solid var(--k,var(--line));border-radius:11px 11px 0 0;margin:-16px -16px 14px;padding:10px 16px;min-height:46px;flex-wrap:wrap;font-weight:700;display:flex;justify-content:space-between;align-items:center;gap:8px}
 .muted{color:var(--muted)}
 .small{font-size:13px}
 
 .hero{background:var(--accent);color:var(--accent-ink);border:none}
-.hero h2{color:inherit;opacity:.85}
+.card.hero h2{color:inherit;opacity:.9;background:none;border:none;margin:0;padding:0;min-height:0}
 .hero .big{font-size:clamp(40px,9vw,56px);font-weight:500;line-height:1;margin:4px 0 8px}
 .hero p{margin:0;opacity:.9}
 .hero .chip{display:inline-block;margin-top:12px;padding:4px 10px;border-radius:999px;background:rgba(255,255,255,.18);font-weight:600;font-size:13px}
@@ -79,6 +87,14 @@ main .wrap{padding-block:16px 48px;display:flex;flex-direction:column;gap:16px}
 .lo-line{display:flex;justify-content:space-between;gap:12px;padding:3px 0 3px 14px}
 .lo-line:last-child{padding-bottom:10px}
 .lo-line span:first-child{min-width:0;overflow-wrap:anywhere}
+.split{display:flex;gap:2px;height:16px;margin:0 0 12px}
+.split i{background:var(--k);min-width:4px;flex:0 1 auto}
+.split i:first-child{border-radius:5px 0 0 5px}.split i:last-child{border-radius:0 5px 5px 0}.split i:only-child{border-radius:5px}
+.kv.tint,.lo.tint{background:var(--ks);border-top:none;border-radius:8px;margin-top:6px;padding-left:10px;padding-right:10px}
+.kv.tint .sw,.lo.tint .sw{vertical-align:0}
+.lo.tint .muted{color:inherit;opacity:.75}
+.lo.tint summary{font-weight:600}
+.legend{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:12px;font-size:13px}
 .tiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
 .tile{background:var(--sunk);border-radius:10px;padding:10px 12px;min-width:0}
 .tile .l{font-size:12px;color:var(--muted);font-weight:600}
@@ -89,6 +105,8 @@ main .wrap{padding-block:16px 48px;display:flex;flex-direction:column;gap:16px}
 .acctseg{display:flex;flex-wrap:wrap;width:fit-content;max-width:100%;border-radius:12px}
 .acctseg button{font-size:13px;padding:6px 12px}
 .seg button.on{background:var(--surface);color:var(--ink);box-shadow:0 0 0 1px var(--line)}
+.card h2 .seg{background:var(--surface)}
+.card h2 .seg button.on{background:var(--ink);color:var(--surface);box-shadow:none}
 
 .list{display:flex;flex-direction:column}
 .row{display:grid;grid-template-columns:64px minmax(0,1fr) auto;gap:10px;align-items:center;padding:8px 0;border-top:1px solid var(--line)}
@@ -121,6 +139,9 @@ main .wrap{padding-block:16px 48px;display:flex;flex-direction:column;gap:16px}
 .editor .err:empty{display:none}
 .row .d{font-size:12px;color:var(--muted);font-weight:600;line-height:1.2}
 .row .d b{display:block;color:var(--ink);font-size:15px}
+.chkrow .d{background:var(--ks);border-radius:8px;padding:5px 2px;text-align:center;color:var(--ink)}
+.chkrow.paid .d,.chkrow.skipped .d{opacity:.6}
+.chkrow small .sw{width:8px;height:8px;margin-right:5px}
 .row .n{min-width:0;overflow-wrap:anywhere}
 .row .n small{display:block;color:var(--muted);font-size:12px}
 .row.payday .n{color:var(--pay);font-weight:700}
@@ -145,9 +166,12 @@ main .wrap{padding-block:16px 48px;display:flex;flex-direction:column;gap:16px}
 .cal .c.sel{background:var(--accent-soft)}
 .cal .c .dn{font-size:12px;font-weight:700}
 .cal .c .amt{font-size:11px;color:var(--ink);font-weight:500}
-.cal .c .pd{font-size:10px;font-weight:800;color:var(--pay);text-transform:uppercase;letter-spacing:.04em}
-.cal .c .nm{font-size:10.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:none}
-@media (min-width:760px){.cal button.c{min-height:96px}.cal .c .nm{display:block}}
+.cal .c .pd{font-size:10.5px;font-weight:700;color:var(--muted)}
+.cal .c .pd.payday{align-self:flex-start;background:var(--accent);color:var(--accent-ink);border-radius:5px;padding:0 5px}
+.cal .c .dots{display:flex;gap:3px;margin-top:auto;padding-bottom:2px}
+.cal .c .dots i{width:7px;height:7px;border-radius:2px;background:var(--k)}
+.cal .c .nm{font-size:10.5px;color:var(--ink);background:var(--ks);border-radius:4px;padding:0 4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:none}
+@media (min-width:760px){.cal button.c{min-height:96px}.cal .c .nm{display:block}.cal .c .dots{display:none}}
 .calnav{display:flex;gap:6px}
 .calnav button,.btn{border:1px solid var(--line);background:var(--surface);border-radius:8px;padding:6px 10px;font-weight:600;font-size:13px}
 .btn.primary{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
@@ -169,6 +193,7 @@ th,td{text-align:left;padding:8px 6px;border-top:1px solid var(--line);vertical-
 th{font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);border-top:none}
 td.r,th.r{text-align:right}
 td select,td input{border:1px solid var(--line);background:var(--bg);border-radius:6px;padding:4px 6px;max-width:150px}
+tr.sec th{background:var(--ks);color:var(--ink);font-size:13px;text-transform:none;letter-spacing:0;border-top:6px solid var(--surface);border-bottom:2px solid var(--k);padding:8px}
 .empty{padding:28px 12px;text-align:center;color:var(--muted)}
 .empty b{display:block;color:var(--ink);font-size:16px;margin-bottom:4px}
 .search{width:100%;border:1px solid var(--line);background:var(--bg);border-radius:8px;padding:8px 10px;margin-bottom:8px}
@@ -465,6 +490,9 @@ function debtList(){
 }
 /* ---------- views ---------- */
 const app=document.getElementById("app");
+const KIND={bill:"Bill",living:"Living",debt:"Debt",savings:"Savings"};
+const kc=sec=>KIND[sec]?"k-"+sec:"";
+const legend=()=>`<div class="legend">${Object.keys(KIND).map(k=>`<span class="${kc(k)}"><i class="sw"></i>${KIND[k]}</span>`).join("")}</div>`;
 function banner(){
   const parts=[];
   if(onlyCustom())parts.push("<b>Showing only what you added.</b> Tap <i>Load budget</i> to include the bills from your Proton spreadsheet.");
@@ -477,27 +505,30 @@ function rowHTML(e,showCum,cum){
   const skipped=e.adj===0, changed=e.adj!=null&&!skipped, dd=dayDiff(today,e.date);
   const when=dd===0?" · due today":dd===1?" · tomorrow":dd>1?" · in "+dd+" days":dd===-1?" · yesterday":" · "+(-dd)+" days ago";
   const chk=skipped?'<span class="chk off" aria-hidden="true"></span>':`<button class="chk${e.paid?" on":""}" data-paid="${esc(e.key)}" data-autostate="${e.date<=today?1:0}" aria-pressed="${e.paid}" aria-label="${e.paid?"Mark "+esc(x.name)+" unpaid":"Mark "+esc(x.name)+" paid"}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>`;
-  return `<div class="row edit chkrow${skipped?" skipped":""}${e.paid&&!skipped?" paid":""}" role="button" tabindex="0" data-edit="${esc(e.key)}" data-normal="${e.normal}" title="Skip or change for ${MO[e.date.getMonth()]}">${chk}<div class="d"><b>${e.date.getDate()}</b>${WD[e.date.getDay()]}</div>
-  <div class="n"><span class="nmtxt">${esc(x.name)}</span>${e.unpaidLate?'<span class="tag bad">not paid yet</span>':""}${e.paid&&!skipped?`<span class="tag good">${e.autoPaid?"paid (auto)":"paid"}</span>`:""}${skipped?'<span class="tag">skipped this month</span>':changed?`<span class="tag good">${money(e.normal)} normally</span>`:""}${S.accounts.length>1&&S.viewAcct==="all"?`<span class="tag">${esc(acctName(x.acct))}</span>`:""}${x.assumed?'<span class="tag warn" title="No due day in your sheet. Set one on the Setup tab.">day?</span>':""}<small>${{bill:"Bill",debt:"Debt payment",living:"Living",savings:"Savings"}[x.section]||""}${x.once?" · one time":""}${when}</small></div>
+  return `<div class="row edit chkrow ${kc(x.section)}${skipped?" skipped":""}${e.paid&&!skipped?" paid":""}" role="button" tabindex="0" data-edit="${esc(e.key)}" data-normal="${e.normal}" title="Skip or change for ${MO[e.date.getMonth()]}">${chk}<div class="d"><b>${e.date.getDate()}</b>${WD[e.date.getDay()]}</div>
+  <div class="n"><span class="nmtxt">${esc(x.name)}</span>${e.unpaidLate?'<span class="tag bad">not paid yet</span>':""}${e.paid&&!skipped?`<span class="tag good">${e.autoPaid?"paid (auto)":"paid"}</span>`:""}${skipped?'<span class="tag">skipped this month</span>':changed?`<span class="tag good">${money(e.normal)} normally</span>`:""}${S.accounts.length>1&&S.viewAcct==="all"?`<span class="tag">${esc(acctName(x.acct))}</span>`:""}${x.assumed?'<span class="tag warn" title="No due day in your sheet. Set one on the Setup tab.">day?</span>':""}<small><i class="sw"></i>${KIND[x.section]||""}${x.once?" · one time":""}${when}</small></div>
   <div class="a num">${skipped?`<s class="muted">${money(e.normal)}</s>`:money(e.amount)}${showCum?`<small>${money(cum)} so far</small>`:""}</div></div>`;
 }
 function leftOverCard(){
   const pds=paydays(today,addDays(today,130)).slice(0,3);if(!pds.length)return "";
   const p=pds.find(d=>iso(d)===leftPay)||pds[0],L=leftOver(p),sheet=sheetIncome(),month=monthlyPay(),part=payShare()<1,changed=S.monthlyPay!=null&&sheet!=null;
   const group=(sec,label)=>{const l=L.of(sec);if(!l.length)return "";
-    return `<details class="lo" data-lo="${sec}"${leftOpen[sec]?" open":""}><summary class="kv"><span>${label} <span class="small muted">${l.length}</span></span><span class="num">−${money(L.tot(sec))}</span></summary>
+    return `<details class="lo tint ${kc(sec)}" data-lo="${sec}"${leftOpen[sec]?" open":""}><summary class="kv"><span><i class="sw"></i>${label} <span class="small muted">${l.length}</span></span><span class="num">−${money(L.tot(sec))}</span></summary>
     ${l.map(x=>`<div class="lo-line small"><span>${esc(x.item.name)}${x.date?` <span class="muted">${fmtShort(x.date)}</span>`:""}</span><span class="num">${money(x.amount)}</span></div>`).join("")}</details>`};
   const weekly=part&&["living","savings"].some(sec=>L.of(sec).some(l=>!l.date));
-  return `<section class="card" id="leftOver"><h2>Left over ${pds.length>1?`<span class="seg" role="group" aria-label="Paycheck">${pds.map(d=>`<button data-leftpay="${iso(d)}" aria-pressed="${d===p}" class="${d===p?"on":""}">${fmtShort(d)}</button>`).join("")}</span>`:""}</h2>
+  const parts=[["bill","Bills"],["living","Living expenses"],["debt","Debt payments"]].map(([k,n])=>[k,n,L.tot(k)]).concat([["left","Left over",Math.max(0,L.left||0)]]).filter(x=>x[2]>0),whole=sum(parts.map(x=>x[2]));
+  const split=parts.length?`<div class="split" role="img" aria-label="${parts.map(x=>x[1]+" "+money(x[2])).join(", ")}">${parts.map(x=>`<i class="k-${x[0]}" style="width:${(x[2]/whole*100).toFixed(2)}%" title="${x[1]}: ${money(x[2])}"></i>`).join("")}</div>`:"";
+  return `<section class="card k-left" id="leftOver"><h2>Left over ${pds.length>1?`<span class="seg" role="group" aria-label="Paycheck">${pds.map(d=>`<button data-leftpay="${iso(d)}" aria-pressed="${d===p}" class="${d===p?"on":""}">${fmtShort(d)}</button>`).join("")}</span>`:""}</h2>
   <div class="lo-big num"${L.left<0?' style="color:var(--bad)"':""}>${L.left==null?"–":money(L.left)}</div>
   <div class="small muted" style="margin-bottom:10px">${L.left==null?"Enter your monthly paycheck to see what's left.":(L.left<0?"Short after":"After")+` expenses and debts from your ${fmtDate(p)} paycheck, through ${fmtShort(addDays(L.np,-1))}.`}</div>
+  ${split}
   <div class="paybox"><label for="monthlyPay">Monthly paycheck</label>
   <div class="acts"><input type="number" inputmode="decimal" min="0" step="0.01" class="num" id="monthlyPay" value="${month==null?"":month}" placeholder="0.00"><button class="btn primary" data-recalc="1">Recalculate</button></div>
   <div class="small muted">${changed?`${money(Math.abs(month-sheet))} ${month<sheet?"less":"more"} than the ${money(sheet)} in your sheet. <button class="linkbtn" data-resetpay="1">Use sheet amount</button>`:sheet!=null?"From your sheet. Type a new amount to see what changes.":"Take-home pay for one month."}</div></div>
   <div class="kv"><span>${part?"This paycheck's share":"Projected paycheck"}</span><span class="num">${L.pay==null?"–":money(L.pay)}</span></div>
   ${group("bill","Bills")}${group("living","Living expenses")}${group("debt","Debt payments")}
-  <div class="kv"><b>Left over</b><b class="num"${L.left<0?' style="color:var(--bad)"':""}>${L.left==null?"–":money(L.left)}</b></div>
-  ${L.savings&&L.left!=null?`<div class="kv"><span>If you also save ${money(L.savings)} as planned</span><span class="num"${L.afterSavings<0?' style="color:var(--bad)"':""}>${money(L.afterSavings)}</span></div>`:""}
+  <div class="kv tint k-left"><span><i class="sw"></i><b>Left over</b></span><b class="num"${L.left<0?' style="color:var(--bad)"':""}>${L.left==null?"–":money(L.left)}</b></div>
+  ${L.savings&&L.left!=null?`<div class="kv tint k-savings"><span><i class="sw"></i>If you also save ${money(L.savings)} as planned</span><span class="num"${L.afterSavings<0?' style="color:var(--bad)"':""}>${money(L.afterSavings)}</span></div>`:""}
   ${L.repeats.length?`<div class="note"><b>${L.repeats.map(esc).join(", ")}</b> ${L.repeats.length>1?"each come":"comes"} due more than once before the next payday, so every payment is counted.</div>`:""}
   ${weekly?'<div class="note">Monthly amounts with no due day are split across your paychecks.</div>':""}</section>`;
 }
@@ -514,7 +545,7 @@ function vOverview(){
   const horizon=S.horizon;const end=addDays(today,horizon);
   const ev=events(today,end,A);const pd=paydays(today,end);
   let cum=0;const merged=[...ev.filter(e=>!e.paid).map(e=>({t:e.date,e})),...pd.map(p=>({t:p,p}))].sort((a,b)=>a.t-b.t||(a.p?-1:1));
-  const up=merged.map(m=>{if(m.p)return `<div class="row payday"><div class="d"><b>${m.p.getDate()}</b>${WD[m.p.getDay()]}</div><div class="n">Payday</div><div class="a"></div></div>`;if(!m.e.paid)cum+=m.e.amount;return rowHTML(m.e,true,cum)}).join("")||`<div class="empty">Nothing due in the next ${horizon} days.</div>`;
+  const up=merged.map(m=>{if(m.p)return `<div class="row chkrow payday k-left"><span></span><div class="d"><b>${m.p.getDate()}</b>${WD[m.p.getDay()]}</div><div class="n">Payday</div><div class="a"></div></div>`;if(!m.e.paid)cum+=m.e.amount;return rowHTML(m.e,true,cum)}).join("")||`<div class="empty">Nothing due in the next ${horizon} days.</div>`;
   const sch=scheduled().filter(x=>x.on&&(A==="all"||x.acct===A));const thisYm=iso(today).slice(0,7);const monthlyOut=sum(sch.filter(x=>inMonthOf(x,thisYm)).map(x=>x.amount));
   const addedOut=sum(customItems().filter(x=>inMonthOf(x,thisYm)&&!S.parentsPay[x.name]).map(x=>x.amount));
   const leftover=onlyCustom()||B.leftover==null?null:B.leftover-addedOut+(monthlyPay()||0)-(sheetIncome()||0);
@@ -546,14 +577,14 @@ function vOverview(){
   <div class="result"><div class="small muted">Have this in ${esc(an)} on ${fmtDate(cd)}</div><div class="big num">${money(cc.need)}</div>
   <div class="small muted">${cc.ev.length} payment${cc.ev.length===1?"":"s"} from then until your next payday (${fmtShort(cc.np)})${cc.cushion?" plus cushion":""}.</div>
   <div class="kv" style="margin-top:8px"><span class="small">Still to pay from today through ${fmtShort(cd)}</span><span class="num">${money(dueTo)}</span></div></div></section>
-  ${adjCard}${allCard}<section class="card"><h2>Move into ${esc(an)} each payday</h2>${payRows||'<div class="empty">Set your pay schedule on the Setup tab.</div>'}
+  ${adjCard}${allCard}<section class="card k-left"><h2>Move into ${esc(an)} each payday</h2>${payRows||'<div class="empty">Set your pay schedule on the Setup tab.</div>'}
   <div class="note">What the bills between each payday and the next one add up to. Your cushion stays in the account.</div></section>
   <section class="card"><h2>This month</h2><div class="tiles">
   <div class="tile"><div class="l">Income</div><div class="v num">${monthlyPay()==null?"–":money(monthlyPay())}</div></div>
   <div class="tile"><div class="l">From ${esc(an)}</div><div class="v num">${money(monthlyOut)}</div></div>
   <div class="tile"><div class="l">Typical month left</div><div class="v num" style="color:${(leftover||0)<0?"var(--bad)":"inherit"}">${leftover==null?"–":money(leftover)}</div></div></div>
   <div class="note">Typical month uses the Summary on your Budget tab, which counts each bill once and takes out savings${addedOut&&leftover!=null?`, minus ${money(addedOut)} you added here`:""}${S.monthlyPay!=null&&leftover!=null?", with the paycheck you typed":""}.</div></section>
-  ${debts.length?`<section class="card"><h2>Debts</h2><div class="tbl-wrap"><table><thead><tr><th>Debt</th><th class="r">Balance</th><th class="r">Monthly</th><th class="r">Paid off in</th></tr></thead><tbody>
+  ${debts.length?`<section class="card k-debt"><h2>Debts</h2><div class="tbl-wrap"><table><thead><tr><th>Debt</th><th class="r">Balance</th><th class="r">Monthly</th><th class="r">Paid off in</th></tr></thead><tbody>
   ${debts.map(d=>`<tr><td>${esc(d.name)}${d.apr?`<span class="tag">${+(d.apr*100).toFixed(2)}%</span>`:""}${d.parents?'<span class="tag good">parents pay</span>':""}${d.custom?` <button class="linkbtn" data-editcustom="${esc(d.custom)}" aria-label="Edit ${esc(d.name)}">edit</button>`:""}</td><td class="r num">${money(d.balance)}</td><td class="r num${d.parents?" muted":""}">${money(d.monthly)}</td><td class="r num">${typeof d.months==="number"?d.months+" mo":esc(d.months||"–")}</td></tr>`).join("")}
   </tbody><tfoot><tr><td><b>Total</b></td><td class="r num"><b>${money(sum(debts.map(d=>d.balance)))}</b></td><td class="r num">${money(sum(debts.filter(d=>!d.parents).map(d=>d.monthly)))}</td><td></td></tr></tfoot></table></div>${debts.some(d=>d.parents)?`<div class="note">Monthly total is what you pay. Your parents cover ${money(sum(debts.filter(d=>d.parents).map(d=>d.monthly)))} a month.</div>`:""}</section>`:""}
   </div></div>`;
@@ -567,13 +598,13 @@ function vCalendar(){
   let cells="";
   for(let d=start;d<=end;d=addDays(d,1)){const k=iso(d),list=by[k]||[];const tot=sum(list.filter(e=>!e.paid).map(e=>e.amount));const allPaid=list.some(e=>e.amount>0)&&list.every(e=>e.paid||e.amount===0);
     cells+=`<button class="c${d.getMonth()!==m?" out":""}${k===iso(today)?" today":""}${k===iso(calSel)?" sel":""}" data-day="${k}" aria-label="${fmtDate(d)}${tot?", "+money(tot)+" due":""}">
-    <span class="dn">${d.getDate()}</span>${pset.has(k)?'<span class="pd">Pay</span>':""}${allPaid?'<span class="pd" style="color:var(--good)">Paid</span>':""}${tot?`<span class="amt num">${tot>=1000?"$"+(tot/1000).toFixed(1)+"k":money(tot,false)}</span>`:""}${list.slice(0,3).map(e=>`<span class="nm">${esc(e.item.name)}</span>`).join("")}${list.length>3?`<span class="nm">+${list.length-3} more</span>`:""}</button>`}
+    <span class="dn">${d.getDate()}</span>${pset.has(k)?'<span class="pd payday">Pay</span>':""}${allPaid?'<span class="pd">Paid</span>':""}${tot?`<span class="amt num">${tot>=1000?"$"+(tot/1000).toFixed(1)+"k":money(tot,false)}</span>`:""}${list.slice(0,3).map(e=>`<span class="nm ${kc(e.item.section)}">${esc(e.item.name)}</span>`).join("")}${list.length?`<span class="dots">${[...new Set(list.map(e=>e.item.section))].map(k=>`<i class="${kc(k)}"></i>`).join("")}</span>`:""}${list.length>3?`<span class="nm">+${list.length-3} more</span>`:""}</button>`}
   const sel=by[iso(calSel)]||[];
   const monthTotal=sum(events(first,new Date(y,m,dim(y,m)),CA).map(e=>e.amount));
   const calSwitch=S.accounts.length>1?`<div class="seg acctseg" role="group" aria-label="Account">${S.accounts.map(a=>`<button data-acct="${esc(a.id)}" class="${a.id===CA?"on":""}">${esc(a.name)}</button>`).join("")}<button data-acct="all" class="${CA==="all"?"on":""}">All</button></div>`:"";
   return banner()+calSwitch+`<section class="card"><h2><span>${["January","February","March","April","May","June","July","August","September","October","November","December"][m]} ${y} · <span class="num">${money(monthTotal)}</span> due</span>
   <span class="calnav"><button data-cal="-1" aria-label="Previous month">‹</button><button data-cal="0">Today</button><button data-cal="1" aria-label="Next month">›</button></span></h2>
-  <div class="cal">${WD.map(w=>`<div class="h">${w.slice(0,2)}</div>`).join("")}${cells}</div></section>
+  <div class="cal">${WD.map(w=>`<div class="h">${w.slice(0,2)}</div>`).join("")}${cells}</div>${legend()}</section>
   <section class="card"><h2>${fmtDate(calSel)}${pset.has(iso(calSel))?' <span class="tag good">Payday</span>':""}</h2>
   <div class="list">${sel.length?sel.map(e=>rowHTML(e)).join(""):'<div class="empty">Nothing due this day.</div>'}</div></section>`;
 }
@@ -644,7 +675,7 @@ function vSpending(){
     <div class="tile"><div class="l">${income-spent>=0?"Saved":"Overspent"}</div><div class="v num" style="color:${income-spent>=0?"var(--good)":"var(--bad)"}">${money(Math.abs(income-spent))}</div></div>
   </div>
   <div class="grid2"><div class="col">
-  <section class="card"><h2>Budget vs actual</h2><div class="bars">${bva||'<div class="empty">No budget lines to compare.</div>'}</div>
+  <section class="card k-living"><h2>Budget vs actual</h2><div class="bars">${bva||'<div class="empty">No budget lines to compare.</div>'}</div>
   ${unbudgeted?`<div class="note">${money(unbudgeted)} went to categories that don't match a budget line. Match them below.</div>`:""}
   <details style="margin-top:10px"><summary class="small" style="cursor:pointer;font-weight:600">Match Rocket Money categories to budget lines</summary>
   <div class="tbl-wrap" style="margin-top:8px"><table><tbody>${allCats.map(c=>`<tr><td>${esc(c)}</td><td class="r"><select data-catmap="${esc(c)}"><option value="">Not budgeted</option>${lines.map(l=>`<option${guessLine(c,lines)===l.name?" selected":""}>${esc(l.name)}</option>`).join("")}</select></td></tr>`).join("")}</tbody></table></div></details></section>
@@ -654,7 +685,7 @@ function vSpending(){
   <div class="sub">${p?(d>0?`${money(d)} more than last month`:`${money(-d)} less than last month`):"Nothing last month"}</div></div>`}).join("")}
   </div><div class="note">Last month total: <span class="num">${money(prevSpent)}</span>. Card payments and transfers are left out so nothing counts twice.</div></section>
   </div><div class="col">
-  <section class="card"><h2>Subscriptions &amp; recurring <span class="num" style="text-transform:none">${money(subTotal)}/mo</span></h2>
+  <section class="card k-bill"><h2>Subscriptions &amp; recurring <span class="num" style="text-transform:none">${money(subTotal)}/mo</span></h2>
   ${subs.length?`<div class="list">${subs.map(s=>`<div class="row"><div class="d"><b>${s.next.getDate()}</b>${MO[s.next.getMonth()]}</div>
   <div class="n">${esc(s.name)}${s.changed?`<span class="tag ${s.last>s.prev?"bad":"good"}">${s.last>s.prev?"up":"down"} ${money(Math.abs(s.last-s.prev),true)}</span>`:""}${s.inSheet?"":'<span class="tag warn" title="Not on your Budget tab">not in budget</span>'}<small>${s.cadence} · ${s.count} charges · next about ${fmtShort(s.next)}</small></div>
   <div class="a num">${money(s.last,true)}</div></div>`).join("")}</div>`:'<div class="empty">No repeating charges found yet. This needs at least two months of transactions.</div>'}
@@ -669,7 +700,7 @@ function vSetup(){
   const sch=scheduled();
   const secName={bill:"Bills",debt:"Debt payments",living:"Living expenses",savings:"Savings"};
   const groups=["bill","debt","living","savings"].map(sec=>{const l=sch.filter(x=>x.section===sec&&!x.once);if(!l.length)return "";
-    return `<tr><th colspan="5" style="padding-top:14px">${secName[sec]}</th></tr>`+l.map(x=>`<tr><td>${esc(x.name)}</td>
+    return `<tr class="sec ${kc(sec)}"><th colspan="5">${secName[sec]}</th></tr>`+l.map(x=>`<tr><td>${esc(x.name)}</td>
     <td class="r"><input type="number" inputmode="decimal" min="0" step="0.01" class="num" data-amt="${esc(x.name)}" value="${x.amount||0}" aria-label="Monthly amount for ${esc(x.name)}" style="width:84px;text-align:right">${x.edited?`<div class="small muted">sheet ${money(x.sheetAmount)} · <button class="linkbtn" data-resetamt="${esc(x.name)}">reset</button></div>`:""}</td>
     <td>${x.parents?'<span class="tag good" style="margin:0">Parents pay</span><div class="small muted">change under Debts</div>':""}<select${x.parents?" hidden":""} data-acctsel="${esc(x.name)}" aria-label="Account for ${esc(x.name)}"><option value="">Not tracked</option>${S.accounts.map(a=>`<option value="${esc(a.id)}"${x.acct===a.id?" selected":""}>${esc(a.name)}</option>`).join("")}</select>${x.fromSheet?'<div class="small muted">from sheet</div>':""}</td>
     <td><select data-day="${esc(x.name)}" aria-label="Due day for ${esc(x.name)}"><option value="">${x.day&&!x.custom?"Sheet: "+ord(x.day):"Not set (1st)"}</option>${Array.from({length:31},(_,i)=>i+1).map(n=>`<option value="${n}"${(x.custom?x.day:(S.overrides[x.name]||{}).day)===n?" selected":""}>${ord(n)}</option>`).join("")}</select></td>
@@ -679,7 +710,7 @@ function vSetup(){
     const when=c.once?fmtDate(fromIso(c.once))+", "+c.once.slice(0,4)+" · one time":c.day?"monthly on the "+ord(c.day):"monthly, no due day";
     const what=debt?`${money(c.balance)} owed · ${money(c.amount)} ${when}`:`${secName[c.section]} · ${when}`;
     const status=dup?"Now in your sheet, so this copy isn't counted. You can remove it.":inDebts?"The balance now comes from your sheet.":"";
-    return `<div class="kv"><span><b>${esc(c.name)}</b><br><span class="small muted">${what}${c.note?" · "+esc(c.note):""}</span>${status?`<br><span class="small" style="color:var(--warn)">${status}</span>`:""}</span><span style="white-space:nowrap">${debt?"":`<span class="num">${money(c.amount)}</span>`}<button class="btn" data-editcustom="${esc(c.id)}" aria-label="Edit ${esc(c.name)}">Edit</button><button class="btn danger" data-delcustom="${esc(c.id)}" aria-label="Remove ${esc(c.name)}">Remove</button></span></div>`}).join("");
+    return `<div class="kv ${kc(debt?"debt":c.section)}"><span><i class="sw"></i><b>${esc(c.name)}</b><br><span class="small muted">${what}${c.note?" · "+esc(c.note):""}</span>${status?`<br><span class="small" style="color:var(--warn)">${status}</span>`:""}</span><span style="white-space:nowrap">${debt?"":`<span class="num">${money(c.amount)}</span>`}<button class="btn" data-editcustom="${esc(c.id)}" aria-label="Edit ${esc(c.name)}">Edit</button><button class="btn danger" data-delcustom="${esc(c.id)}" aria-label="Remove ${esc(c.name)}">Remove</button></span></div>`}).join("");
   return banner()+`<div class="grid2"><div class="col">
   <section class="card adjlist"><h2>Added in the app</h2>${added||'<div class="small muted" style="margin-bottom:10px">Expenses and debts you add here count alongside the ones in your spreadsheet.</div>'}
   <div style="margin-top:10px">${addBar()}</div>
@@ -699,7 +730,7 @@ function vSetup(){
   </tbody></table></div>
   <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap"><input id="newAcct" class="search" style="margin:0;flex:1;min-width:140px" placeholder="New account, e.g. Arvest 1377"><button class="btn primary" data-addacct="1">Add account</button></div>
   <div class="note">The first account is the one the Overview opens on. Add a balance and the Overview tells you whether that account is covered.</div></section>
-  ${debtList().length?`<section class="card"><h2>Debts</h2><div class="tbl-wrap"><table><thead><tr><th>Debt</th><th>Balance</th><th>APR %</th><th>Monthly</th><th>Parents pay</th><th class="r">Paid off in</th></tr></thead><tbody>
+  ${debtList().length?`<section class="card k-debt"><h2>Debts</h2><div class="tbl-wrap"><table><thead><tr><th>Debt</th><th>Balance</th><th>APR %</th><th>Monthly</th><th>Parents pay</th><th class="r">Paid off in</th></tr></thead><tbody>
   ${debtList().map(d=>`<tr><td>${esc(d.name)}${d.edited?`<div class="small muted">edited · <button class="linkbtn" data-resetdebt="${esc(d.name)}">reset</button></div>`:""}</td>
   <td><input type="number" inputmode="decimal" min="0" step="0.01" class="num" data-debt="balance" data-name="${esc(d.name)}" value="${d.balance||0}" aria-label="Balance for ${esc(d.name)}" style="width:96px"></td>
   <td><input type="number" inputmode="decimal" min="0" step="0.01" class="num" data-debt="apr" data-name="${esc(d.name)}" value="${d.apr!=null?+(d.apr*100).toFixed(2):""}" aria-label="APR for ${esc(d.name)}" style="width:70px"></td>
