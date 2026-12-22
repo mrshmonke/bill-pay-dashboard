@@ -2,7 +2,7 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <style>:root{color-scheme:light dark}body{margin:0}[hidden]{display:none!important}img{max-width:100%}</style>
 <title>Bill Pay Dashboard</title>
-<meta name="claude:search" content="A personal bill pay and budget dashboard. Load a budget spreadsheet and a Rocket Money CSV, add expenses and debts by hand, check off paid bills, and see how much to keep in each account before the next payday. Tabs for overview, calendar, spending and setup, with green accents and light and dark themes.">
+<meta name="claude:search" content="A personal bill pay and budget dashboard. Load a budget spreadsheet and a Rocket Money CSV, add expenses and debts by hand, check off paid bills, see how much to keep in each account before the next payday, and see what is left over from each paycheck after expenses and debts. Tabs for overview, calendar, spending and setup, with green accents and light and dark themes.">
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700;800&family=DM+Mono:wght@400;500&display=swap">
@@ -69,6 +69,19 @@ main .wrap{padding-block:16px 48px;display:flex;flex-direction:column;gap:16px}
 
 .kv{display:flex;justify-content:space-between;align-items:baseline;gap:12px;padding:6px 0;border-top:1px solid var(--line)}
 .kv:first-of-type{border-top:none}
+.lo-big{font-size:36px;font-weight:500;line-height:1.1}
+.paybox{background:var(--sunk);border-radius:10px;padding:12px;margin-bottom:6px;display:flex;flex-direction:column;gap:6px}
+.paybox label{font-weight:700}
+.paybox .acts{display:flex;gap:8px}
+.paybox input{flex:1;min-width:0;font-size:18px;border:1px solid var(--line);background:var(--surface);border-radius:8px;padding:8px 10px}
+.lo{border-top:1px solid var(--line)}
+.lo summary{border-top:none;cursor:pointer;list-style:none}
+.lo summary::-webkit-details-marker{display:none}
+.lo summary>span:first-child::before{content:"›";display:inline-block;width:14px;color:var(--muted)}
+.lo[open] summary>span:first-child::before{transform:rotate(90deg);transform-origin:4px 55%}
+.lo-line{display:flex;justify-content:space-between;gap:12px;padding:3px 0 3px 14px}
+.lo-line:last-child{padding-bottom:10px}
+.lo-line span:first-child{min-width:0;overflow-wrap:anywhere}
 .tiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
 .tile{background:var(--sunk);border-radius:10px;padding:10px 12px;min-width:0}
 .tile .l{font-size:12px;color:var(--muted);font-weight:600}
@@ -251,7 +264,7 @@ if(B.payDates&&B.payDates[0]&&!S.paySet){const d=fromIso(B.payDates[0]);if(d){S.
 const saveS=()=>save(K.settings,S);
 try{ensureSheetAccounts()}catch(e){}
 let isExampleB=exampleBudget,isExampleR=exampleRM;
-let view="overview",calMonth=new Date(today.getFullYear(),today.getMonth(),1),calSel=today,spendMonth=null,checkDate=null,txQuery="";
+let view="overview",calMonth=new Date(today.getFullYear(),today.getMonth(),1),calSel=today,spendMonth=null,leftPay=null,leftOpen={},checkDate=null,txQuery="";
 
 /* ---------- example data (shown until a real file is loaded) ---------- */
 function makeExampleBudget(){
@@ -411,7 +424,10 @@ function paydays(start,end){
   return out.sort((a,b)=>a-b);
 }
 function events(start,end,acct){
-  const items=scheduled().filter(x=>x.on&&(!acct||acct==="all"||x.acct===acct));const out=[];
+  return occurrences(scheduled().filter(x=>x.on&&(!acct||acct==="all"||x.acct===acct)),start,end);
+}
+function occurrences(items,start,end){
+  const out=[];
   for(let y=start.getFullYear(),m=start.getMonth()-1;new Date(y,m,1)<=end;m++){
     items.forEach(x=>{const d=dayIn(y,m,x.effDay);if(x.once?iso(d)!==x.once:x.start&&iso(d)<x.start)return;if(d>=start&&d<=end){const ym=iso(d).slice(0,7),k=x.name+"|"+ym,adj=S.monthAdj[k];const pk=S.paid[k];out.push({date:d,item:x,amount:adj!=null?adj:x.amount,normal:x.amount,adj:adj!=null?adj:null,key:k,ym,paid:pk!=null?pk:d<=today,autoPaid:pk==null&&d<=today,unpaidLate:pk===false&&d<today})}})}
   return out.sort((a,b)=>a.date-b.date||b.amount-a.amount);
@@ -421,6 +437,24 @@ const cushionOf=acct=>acct==="all"?sum(S.accounts.map(a=>num(a.cushion)||0)):(nu
 function cover(d,acct){const np=nextPayday(d);let ev=events(d,addDays(np,-1),acct).filter(e=>e.amount>0&&(d>today||!e.paid));
   if(iso(d)===iso(today)){const late=events(addDays(today,-62),addDays(today,-1),acct).filter(e=>e.amount>0&&e.unpaidLate);ev=late.concat(ev)}const total=sum(ev.map(e=>e.amount));const cushion=cushionOf(acct);return {np,ev,total,cushion,need:total+cushion}}
 
+/* Left over = one paycheck minus everything due from that payday until the day before the next one.
+   Bills, debts and anything with a due day count each time they fall in that window, whichever account pays them.
+   Living expenses and savings with no due day are monthly amounts, so each paycheck carries its share of the month. */
+const payShare=()=>({semimonthly:1/2,biweekly:12/26,weekly:12/52})[S.payFreq]||1;
+const sheetIncome=()=>onlyCustom()||!B.income?null:B.income;
+const monthlyPay=()=>S.monthlyPay!=null?S.monthlyPay:sheetIncome(); // S.monthlyPay: typed on the Overview, replaces the sheet's income
+function leftOver(p){
+  const np=nextPayday(p),share=payShare(),items=scheduled().filter(x=>!x.parents);
+  const dated=x=>PAY_SECTIONS[x.section]||x.on||x.once||!x.assumed;
+  const early=e=>p>today&&e.date>today&&e.paid; // already paid out of earlier money
+  const lines=occurrences(items.filter(dated),p,addDays(np,-1)).filter(e=>!early(e)).map(e=>({item:e.item,amount:e.amount,date:e.date}))
+    .concat(items.filter(x=>!dated(x)).map(x=>({item:x,amount:x.amount*share,date:null}))).filter(l=>l.amount>0);
+  const of=sec=>lines.filter(l=>l.item.section===sec),tot=sec=>sum(of(sec).map(l=>l.amount));
+  const count={};lines.forEach(l=>{if(l.date)count[l.item.name]=(count[l.item.name]||0)+1});
+  const month=monthlyPay(),pay=month==null?null:Math.round(month*share*100)/100,savings=tot("savings");
+  const left=pay==null?null:Math.round((pay-tot("bill")-tot("living")-tot("debt"))*100)/100;
+  return {np,pay,of,tot,left,savings,afterSavings:left==null?null:Math.round((left-savings)*100)/100,repeats:Object.keys(count).filter(n=>count[n]>1)};
+}
 function payoffMonths(bal,apr,pay){
   if(bal<=0)return 0;if(!(pay>0))return "Set payment";const r=(apr||0)/12;
   if(!r)return Math.ceil(bal/pay);if(pay<=bal*r)return "Payment too low";
@@ -450,6 +484,26 @@ function rowHTML(e,showCum,cum){
   <div class="n"><span class="nmtxt">${esc(x.name)}</span>${e.unpaidLate?'<span class="tag bad">not paid yet</span>':""}${e.paid&&!skipped?`<span class="tag good">${e.autoPaid?"paid (auto)":"paid"}</span>`:""}${skipped?'<span class="tag">skipped this month</span>':changed?`<span class="tag good">${money(e.normal)} normally</span>`:""}${S.accounts.length>1&&S.viewAcct==="all"?`<span class="tag">${esc(acctName(x.acct))}</span>`:""}${x.assumed?'<span class="tag warn" title="No due day in your sheet. Set one on the Setup tab.">day?</span>':""}<small>${{bill:"Bill",debt:"Debt payment",living:"Living",savings:"Savings"}[x.section]||""}${x.once?" · one time":""}${when}</small></div>
   <div class="a num">${skipped?`<s class="muted">${money(e.normal)}</s>`:money(e.amount)}${showCum?`<small>${money(cum)} so far</small>`:""}</div></div>`;
 }
+function leftOverCard(){
+  const pds=paydays(today,addDays(today,130)).slice(0,3);if(!pds.length)return "";
+  const p=pds.find(d=>iso(d)===leftPay)||pds[0],L=leftOver(p),sheet=sheetIncome(),month=monthlyPay(),part=payShare()<1,changed=S.monthlyPay!=null&&sheet!=null;
+  const group=(sec,label)=>{const l=L.of(sec);if(!l.length)return "";
+    return `<details class="lo" data-lo="${sec}"${leftOpen[sec]?" open":""}><summary class="kv"><span>${label} <span class="small muted">${l.length}</span></span><span class="num">−${money(L.tot(sec))}</span></summary>
+    ${l.map(x=>`<div class="lo-line small"><span>${esc(x.item.name)}${x.date?` <span class="muted">${fmtShort(x.date)}</span>`:""}</span><span class="num">${money(x.amount)}</span></div>`).join("")}</details>`};
+  const weekly=part&&["living","savings"].some(sec=>L.of(sec).some(l=>!l.date));
+  return `<section class="card" id="leftOver"><h2>Left over ${pds.length>1?`<span class="seg" role="group" aria-label="Paycheck">${pds.map(d=>`<button data-leftpay="${iso(d)}" aria-pressed="${d===p}" class="${d===p?"on":""}">${fmtShort(d)}</button>`).join("")}</span>`:""}</h2>
+  <div class="lo-big num"${L.left<0?' style="color:var(--bad)"':""}>${L.left==null?"–":money(L.left)}</div>
+  <div class="small muted" style="margin-bottom:10px">${L.left==null?"Enter your monthly paycheck to see what's left.":(L.left<0?"Short after":"After")+` expenses and debts from your ${fmtDate(p)} paycheck, through ${fmtShort(addDays(L.np,-1))}.`}</div>
+  <div class="paybox"><label for="monthlyPay">Monthly paycheck</label>
+  <div class="acts"><input type="number" inputmode="decimal" min="0" step="0.01" class="num" id="monthlyPay" value="${month==null?"":month}" placeholder="0.00"><button class="btn primary" data-recalc="1">Recalculate</button></div>
+  <div class="small muted">${changed?`${money(Math.abs(month-sheet))} ${month<sheet?"less":"more"} than the ${money(sheet)} in your sheet. <button class="linkbtn" data-resetpay="1">Use sheet amount</button>`:sheet!=null?"From your sheet. Type a new amount to see what changes.":"Take-home pay for one month."}</div></div>
+  <div class="kv"><span>${part?"This paycheck's share":"Projected paycheck"}</span><span class="num">${L.pay==null?"–":money(L.pay)}</span></div>
+  ${group("bill","Bills")}${group("living","Living expenses")}${group("debt","Debt payments")}
+  <div class="kv"><b>Left over</b><b class="num"${L.left<0?' style="color:var(--bad)"':""}>${L.left==null?"–":money(L.left)}</b></div>
+  ${L.savings&&L.left!=null?`<div class="kv"><span>If you also save ${money(L.savings)} as planned</span><span class="num"${L.afterSavings<0?' style="color:var(--bad)"':""}>${money(L.afterSavings)}</span></div>`:""}
+  ${L.repeats.length?`<div class="note"><b>${L.repeats.map(esc).join(", ")}</b> ${L.repeats.length>1?"each come":"comes"} due more than once before the next payday, so every payment is counted.</div>`:""}
+  ${weekly?'<div class="note">Monthly amounts with no due day are split across your paychecks.</div>':""}</section>`;
+}
 const addBar=()=>'<div class="addbar"><button class="btn primary" data-add="expense">+ Add expense</button><button class="btn" data-add="debt">+ Add debt</button></div>';
 function vOverview(){
   const A=S.accounts.some(a=>a.id===S.viewAcct)||S.viewAcct==="all"?S.viewAcct:S.accounts[0].id;
@@ -466,7 +520,7 @@ function vOverview(){
   const up=merged.map(m=>{if(m.p)return `<div class="row payday"><div class="d"><b>${m.p.getDate()}</b>${WD[m.p.getDay()]}</div><div class="n">Payday</div><div class="a"></div></div>`;if(!m.e.paid)cum+=m.e.amount;return rowHTML(m.e,true,cum)}).join("")||`<div class="empty">Nothing due in the next ${horizon} days.</div>`;
   const sch=scheduled().filter(x=>x.on&&(A==="all"||x.acct===A));const thisYm=iso(today).slice(0,7);const monthlyOut=sum(sch.filter(x=>inMonthOf(x,thisYm)).map(x=>x.amount));
   const addedOut=sum(customItems().filter(x=>inMonthOf(x,thisYm)&&!S.parentsPay[x.name]).map(x=>x.amount));
-  const leftover=onlyCustom()||B.leftover==null?null:B.leftover-addedOut;
+  const leftover=onlyCustom()||B.leftover==null?null:B.leftover-addedOut+(monthlyPay()||0)-(sheetIncome()||0);
   const cd=checkDate||addDays(today,14);const cc=cover(cd,A);const dueTo=sum(events(today,cd,A).filter(e=>!e.paid).map(e=>e.amount));
   const mStart=new Date(today.getFullYear(),today.getMonth(),1),mEnd=new Date(today.getFullYear(),today.getMonth(),dim(today.getFullYear(),today.getMonth()));
   const mev=events(mStart,mEnd,A).filter(e=>e.amount>0);const mpaid=mev.filter(e=>e.paid);const left=sum(mev.filter(e=>!e.paid).map(e=>e.amount));
@@ -485,6 +539,7 @@ function vOverview(){
   return banner()+addBar()+switcher+`<div class="grid2"><div class="col">
   <section class="card hero"><h2>Keep in ${esc(an)} today</h2><div class="big num">${money(c.need)}</div>
   <p>Covers ${c.ev.length} payment${c.ev.length===1?"":"s"} (${money(c.total)}) due before your next payday on ${fmtDate(c.np)}${c.cushion?`, plus your ${money(c.cushion)} cushion`:""}.</p>${chip}</section>
+  ${leftOverCard()}
   <section class="card"><h2>Coming up <span class="seg" role="group" aria-label="Range">${[7,14,30].map(n=>`<button data-h="${n}" class="${n===horizon?"on":""}">${n} days</button>`).join("")}</span></h2>
   <div class="list">${up}</div><div class="note">Paid bills move to the checklist below. Tick the circle when you pay early. Tap a bill to skip it or pay less for that month only. Still to pay in the next ${horizon} days: <b class="num">${money(sum(ev.filter(e=>!e.paid).map(e=>e.amount)))}</b></div></section>
   ${checklist}
@@ -497,10 +552,10 @@ function vOverview(){
   ${adjCard}${allCard}<section class="card"><h2>Move into ${esc(an)} each payday</h2>${payRows||'<div class="empty">Set your pay schedule on the Setup tab.</div>'}
   <div class="note">What the bills between each payday and the next one add up to. Your cushion stays in the account.</div></section>
   <section class="card"><h2>This month</h2><div class="tiles">
-  <div class="tile"><div class="l">Income</div><div class="v num">${onlyCustom()?"–":money(B.income||0)}</div></div>
+  <div class="tile"><div class="l">Income</div><div class="v num">${monthlyPay()==null?"–":money(monthlyPay())}</div></div>
   <div class="tile"><div class="l">From ${esc(an)}</div><div class="v num">${money(monthlyOut)}</div></div>
-  <div class="tile"><div class="l">Left over</div><div class="v num" style="color:${(leftover||0)<0?"var(--bad)":"inherit"}">${leftover==null?"–":money(leftover)}</div></div></div>
-  <div class="note">Left over comes from the Summary at the bottom of your Budget tab${addedOut&&leftover!=null?`, minus ${money(addedOut)} you added here`:""}.</div></section>
+  <div class="tile"><div class="l">Typical month left</div><div class="v num" style="color:${(leftover||0)<0?"var(--bad)":"inherit"}">${leftover==null?"–":money(leftover)}</div></div></div>
+  <div class="note">Typical month uses the Summary on your Budget tab, which counts each bill once and takes out savings${addedOut&&leftover!=null?`, minus ${money(addedOut)} you added here`:""}${S.monthlyPay!=null&&leftover!=null?", with the paycheck you typed":""}.</div></section>
   ${debts.length?`<section class="card"><h2>Debts</h2><div class="tbl-wrap"><table><thead><tr><th>Debt</th><th class="r">Balance</th><th class="r">Monthly</th><th class="r">Paid off in</th></tr></thead><tbody>
   ${debts.map(d=>`<tr><td>${esc(d.name)}${d.apr?`<span class="tag">${+(d.apr*100).toFixed(2)}%</span>`:""}${d.parents?'<span class="tag good">parents pay</span>':""}${d.custom?` <button class="linkbtn" data-editcustom="${esc(d.custom)}" aria-label="Edit ${esc(d.name)}">edit</button>`:""}</td><td class="r num">${money(d.balance)}</td><td class="r num${d.parents?" muted":""}">${money(d.monthly)}</td><td class="r num">${typeof d.months==="number"?d.months+" mo":esc(d.months||"–")}</td></tr>`).join("")}
   </tbody><tfoot><tr><td><b>Total</b></td><td class="r num"><b>${money(sum(debts.map(d=>d.balance)))}</b></td><td class="r num">${money(sum(debts.filter(d=>!d.parents).map(d=>d.monthly)))}</td><td></td></tr></tfoot></table></div>${debts.some(d=>d.parents)?`<div class="note">Monthly total is what you pay. Your parents cover ${money(sum(debts.filter(d=>d.parents).map(d=>d.monthly)))} a month.</div>`:""}</section>`:""}
@@ -758,6 +813,8 @@ function openForm(kind,id){
   document.body.appendChild(editor);sync();$("fName").focus();
 }
 
+function setMonthlyPay(raw){const v=num(raw);if(v==null||v<0||v===sheetIncome())delete S.monthlyPay;else S.monthlyPay=v;saveS();render()}
+
 let editor=null;
 function closeEditor(){if(editor){editor.remove();editor=null}}
 function openEditor(key,normal){
@@ -794,6 +851,9 @@ app.addEventListener("click",e=>{
   if(t.dataset.delcustom){removeCustom(t.dataset.delcustom);return}
   if(t.dataset.resetamt){const o=S.overrides[t.dataset.resetamt];if(o)delete o.amount;saveS();render();return}
   if(t.dataset.resetdebt){const n=t.dataset.resetdebt;delete S.debtEdits[n];const o=S.overrides[n];if(o)delete o.amount;saveS();render();return}
+  if(t.dataset.leftpay){leftPay=t.dataset.leftpay;render();return}
+  if(t.dataset.resetpay){delete S.monthlyPay;saveS();render();return}
+  if(t.dataset.recalc){setMonthlyPay(document.getElementById("monthlyPay").value);return}
   if(t.dataset.h){S.horizon=+t.dataset.h;saveS();render()}
   else if(t.dataset.acct){S.viewAcct=t.dataset.acct;saveS();render()}
   else if(t.dataset.addacct){const el=document.getElementById("newAcct");const n=(el&&el.value||"").trim();if(!n){flash("Type a name for the account first.",true);return}S.accounts.push({id:"a"+Date.now().toString(36),name:n,cushion:0,balance:""});saveS();render()}
@@ -804,7 +864,8 @@ app.addEventListener("click",e=>{
 });
 app.addEventListener("change",e=>{
   const t=e.target;
-  if(t.id==="checkDate"){checkDate=fromIso(t.value)||null;render()}
+  if(t.id==="monthlyPay")setMonthlyPay(t.value);
+  else if(t.id==="checkDate"){checkDate=fromIso(t.value)||null;render()}
   else if(t.id==="spendMonth"){spendMonth=t.value;render()}
   else if(t.id==="payFreq"){S.payFreq=t.value;S.paySet=true;saveS();render()}
   else if(t.id==="payDay1"||t.id==="payDay2"){S[t.id]=+t.value;S.paySet=true;saveS();render()}
@@ -824,6 +885,7 @@ app.addEventListener("change",e=>{
   else if(t.dataset.day!=null&&t.tagName==="SELECT"){const mine=!sheetItem(t.dataset.day)&&customBy(t.dataset.day);if(mine){mine.day=t.value?+t.value:null;saveS();render();return}const o=S.overrides[t.dataset.day]=S.overrides[t.dataset.day]||{};o.day=t.value?+t.value:undefined;saveS();render()}
   else if(t.dataset.catmap!=null){S.catMap[t.dataset.catmap]=t.value;saveS();render()}
 });
+app.addEventListener("toggle",e=>{const k=e.target.dataset&&e.target.dataset.lo;if(k)leftOpen[k]=e.target.open},true);
 let txTimer;
 app.addEventListener("input",e=>{if(e.target.id==="txq"){txQuery=e.target.value;clearTimeout(txTimer);txTimer=setTimeout(()=>{render();const el=document.getElementById("txq");if(el){el.focus();el.setSelectionRange(el.value.length,el.value.length)}},250)}});
 

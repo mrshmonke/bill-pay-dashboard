@@ -14,6 +14,9 @@ The dashboard picks up the newest of each by itself, checking every 30 seconds a
 ## Adding expenses and debts
 Use **+ Add expense** or **+ Add debt** at the top of the Overview. Expenses can repeat monthly or happen once. Edit or remove them on the Setup tab. They're saved on this computer and stay when a new budget file loads. If your sheet later has a row with the same name, the sheet's row is used so nothing counts twice.
 
+## Left over
+The **Left over** card on the Overview takes your projected paycheck and subtracts every bill, living expense and debt payment from that payday until the next one, including ones you added in the app. Debts your parents pay are left out. Planned savings are shown on their own line. The monthly paycheck comes from your budget sheet. Type a new amount and press **Recalculate** to rerun the numbers with it; **Use sheet amount** puts it back.
+
 ## Changing the folders it checks
 Edit `~/.config/bill-pay-dashboard/config.json`. It checks `~/Downloads` and `~/Documents/Budget` by default.
 
