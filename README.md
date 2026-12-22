@@ -17,6 +17,9 @@ Use **+ Add expense** or **+ Add debt** at the top of the Overview. Expenses can
 ## Left over
 The **Left over** card on the Overview takes your projected paycheck and subtracts every bill, living expense and debt payment from that payday until the next one, including ones you added in the app. Debts your parents pay are left out. Planned savings are shown on their own line. The monthly paycheck comes from your budget sheet. Type a new amount and press **Recalculate** to rerun the numbers with it; **Use sheet amount** puts it back.
 
+## Colors
+Each kind of money has one color on every tab: blue for bills, orange for living expenses, pink for debts, purple for savings, and green for paydays and money left over. Cards that mix several kinds have a gray header.
+
 ## Changing the folders it checks
 Edit `~/.config/bill-pay-dashboard/config.json`. It checks `~/Downloads` and `~/Documents/Budget` by default.
 
